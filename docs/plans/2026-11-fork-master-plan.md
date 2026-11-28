@@ -8,7 +8,7 @@ here.
 
 Consumers this plan is written for:
 
-- **ZER0** (`C:/Users/Z/Downloads/PROJECTS/Handy_V2`) — desktop dictation,
+- **FreeSpeech** (`C:/Users/Z/Downloads/PROJECTS/Handy_V2`) — desktop dictation,
   Multi-STT (Nemotron 3.5 streaming primary + Granite 4.1 2B + Qwen3-ASR 1.7B
   + Canary 1B v2) on CUDA, tracks fork `main` automatically
   (`scripts/check-transcribe-deps.ts`).
@@ -107,8 +107,8 @@ MSVC toolset update.)
   names and semantics so the next upstream merge is a no-op.
 - **Never mix** dependency bumps, reformatting or ggml syncs into a behavior
   commit.
-- **Consumer check** for anything ZER0/FreeSpeech call: grep the Rust call
-  sites in both apps before changing a default (`docs/zer0-engine-integration.md`).
+- **Consumer check** for anything FreeSpeech/FreeSpeech call: grep the Rust call
+  sites in both apps before changing a default (`docs/freespeech-engine-integration.md`).
 
 ---
 
@@ -120,11 +120,11 @@ list at every selection step, including later streaming steps; an empty list
 changes nothing; an explicit `language` wins. This plan generalises that idea
 to every family that can honour it, with one public contract.
 
-Why it matters for ZER0/FreeSpeech: a dictation user speaks a known small set
+Why it matters for FreeSpeech/FreeSpeech: a dictation user speaks a known small set
 of languages. Unconstrained detection is where the worst failures come from —
 a French sentence decoded as Spanish/Portuguese/Catalan, short German phrases
 as Dutch, Russian vs Ukrainian, Japanese vs Chinese. Forcing a single
-`language` hint is the other failure: ZER0's Multi-STT "empty second column"
+`language` hint is the other failure: FreeSpeech's Multi-STT "empty second column"
 trap (a hint one model cannot honour) and code-switching users. An allowlist
 removes the first class of errors without forcing the second.
 
@@ -193,13 +193,13 @@ ASR session with `language == NULL` and a non-empty allowlist, whose family
 cannot detect natively (canary, cohere, voxtral, funasr_nano), runs the attached LangID on
 the first ≤ 30 s (or the first VAD segment) restricted to the allowlist and
 proceeds as if that language had been passed. This makes "auto" exist for
-families that never had it, and makes Canary 1B v2 in ZER0's Multi-STT stop
+families that never had it, and makes Canary 1B v2 in FreeSpeech's Multi-STT stop
 needing a hard-coded hint.
 
 ### A.4 Rollout order and gates
 
 1. A.0 + A.1 + Nemotron (port #168 onto the fork, including the batched-joint
-   window) + Rust binding → ZER0 can ship "languages I speak" for the primary.
+   window) + Rust binding → FreeSpeech can ship "languages I speak" for the primary.
 2. Whisper, SenseVoice.
 3. LangID-gated auto (Canary, Cohere, Granite).
 4. Qwen3-ASR / R2T2 constrained prefix.
@@ -366,7 +366,7 @@ cost.
 Still open in A: `allowed_mass` reporting, LangID-gated auto (A.3), Canary /
 Cohere (no detection: need a source language — A.3's detect-then-force, or a
 "first listed language" default plus the alphabet), Voxtral, Granite NAR, the
-ZER0 "languages I speak" setting (F.2).
+FreeSpeech "languages I speak" setting (F.2).
 
 ---
 
@@ -409,7 +409,7 @@ per-frame score diff ≤ 1e-4) and the frame-30..50 stream-end sweep test.
 
 Register Earshot as a VAD-role architecture with bundled weights (no file to
 load), so `transcribe_vad_session_init` serves both engines and hosts use one
-API. Keep the frame API as a thin compatibility layer for ZER0 until it
+API. Keep the frame API as a thin compatibility layer for FreeSpeech until it
 migrates (§F.3).
 
 ### B.3 Earshot speed: per-ISA kernels (audio.cpp #1102)
@@ -436,7 +436,7 @@ scoring over threads. Every frame now goes through the network (the old
 −45 dBFS pre-gate is gone; it was the cause of B.7). Measured on 10 min of
 audio (Ryzen, AVX2, no AVX-512): max score diff vs upstream Rust 2.1e-5,
 baseline and AVX2 bit-identical, batch == stream at 1–8 threads; 6.86 →
-1.32 µs per frame live (5.2×), 0.44 µs batched on 8 threads (15.5×); ZER0's
+1.32 µs per frame live (5.2×), 0.44 µs batched on 8 threads (15.5×); FreeSpeech's
 Rust crate takes 5.33 µs.
 
 ### B.4 Any VAD family for long-form chunking (audio.cpp #1096)
@@ -450,7 +450,7 @@ planner take any VAD-role model (Silero, Earshot, later FireRed) through one
 Port as an opt-in VAD-role family only if it wins on *our* data: DFSMN,
 Kaldi fbank with an opt-in sparse mel projection, causal Stream-VAD with
 explicit cache reset; F32 only (F16/Q8 gave no speed/VRAM benefit and Q8
-drifted). Acceptance: beats Earshot on a ZER0 dictation set on onset clipping
+drifted). Acceptance: beats Earshot on a FreeSpeech dictation set on onset clipping
 and hangover, not on frame F1 alone.
 
 ### B.6 Benchmark harness
@@ -469,19 +469,19 @@ streaming activity gate (`transcribe_stream_params::enable_vad`, default
 on) never opening on this quieter clip. Reproduce with that command;
 confirm by disabling the gate (the CLI has no switch yet — add one), then
 decide whether the gate's default or its threshold is wrong. Check what
-ZER0 passes before changing the default.
+FreeSpeech passes before changing the default.
 
 **Confirmed 2026-11-14:** with `TRANSCRIBE_DISABLE_ACTIVITY_GATE=1` the same
 stream returns the correct French sentence. The clip is quiet (−62.1 dBFS RMS,
 peak −47.5 dBFS): the fast path skips a slice when the native Earshot is not
 speaking *and* energy is under the fixed −42 dBFS floor
 (`is_audio_active`, `src/transcribe-activity.h`), and Earshot never fires on
-this level, so no slice ever reaches the family. ZER0 inherits the gate on its
+this level, so no slice ever reaches the family. FreeSpeech inherits the gate on its
 native streams (`StreamOptions` default), behind its own Rust Earshot — two
-uncoordinated detectors in series. Options: ZER0 sets `enable_vad = false`
+uncoordinated detectors in series. Options: FreeSpeech sets `enable_vad = false`
 (capture already gates — "CaptureOwned"), and/or the engine gate gets a
 level-relative floor or a minimum Earshot sensitivity for quiet input.
-Recorded for the app in ZER0's `docs/2026-11-transcribe-fork-handoff.md` §3.
+Recorded for the app in FreeSpeech's `docs/2026-11-transcribe-fork-handoff.md` §3.
 
 ### B.8 The rest of the three-tier plan
 
@@ -490,22 +490,22 @@ remain as written in the October plan, after B.1–B.3. The paired-project
 contract (`docs/plans/2026-10-audio-frontend-contract.md`) and the VoxLock
 review stay authoritative for frontend ordering.
 
-### B.9 ZER0's capture frontend in the engine (landed 2026-11-14)
+### B.9 FreeSpeech's capture frontend in the engine (landed 2026-11-14)
 
-So ZER0 can drop its Rust VAD and denoise layers (§F.3), the engine now has
+So FreeSpeech can drop its Rust VAD and denoise layers (§F.3), the engine now has
 both, state machine for state machine, on branch `feat/vad-frontend`:
 
 - **Speech gate** `transcribe_vad_gate_*` (`a50b3bf7`): Earshot + two-threshold
   hysteresis + onset debounce + pre-roll ring + hangover + speech clock — the
-  port of ZER0's `EarshotVad` / `SmoothedVad` / `SpeechClock`, minus the
+  port of FreeSpeech's `EarshotVad` / `SmoothedVad` / `SpeechClock`, minus the
   −45 dBFS shortcut. 10 min parity: identical to a Rust re-creation of the
   chain without the shortcut on all 37,500 frames; 0.5 % of frames differ from
   the chain as shipped, all from the shortcut. Plus
   `transcribe_vad_score_frames` (batch scores for history re-analysis).
   Rust: `VadGate`, `VadGateParams`, `score_frames`.
 - **Noise suppression** `transcribe_denoise_*`: classic RNNoise ported from
-  the `nnnoiseless` 0.5.2 crate ZER0 runs (`src/transcribe-rnnoise.*`, bundled
-  int8 model, 87 KB) plus ZER0's `denoise_frame` around it (int16 scaling,
+  the `nnnoiseless` 0.5.2 crate FreeSpeech runs (`src/transcribe-rnnoise.*`, bundled
+  int8 model, 87 KB) plus FreeSpeech's `denoise_frame` around it (int16 scaling,
   wet/dry mix with the dry side delayed a frame, probability gate with slew
   and grace). Output vs the crate: 96.6 dB SNR, at most 1 int16 step, speech
   probability within 4e-6. Speed: 25.9 vs 36.6 µs per 10 ms frame (1.41×) —
@@ -513,16 +513,16 @@ both, state machine for state machine, on branch `feat/vad-frontend`:
   correlation in 4-wide SIMD (SSE2 / NEON) with 8-wide AVX2 kernels picked at
   run time; each output keeps the crate's summation order, so 4- and 8-wide
   are bit-identical. Resampling to and from 48 kHz stays with the caller.
-  Rust: `Denoiser`, `DenoiseParams` (with ZER0's `normalized()`).
+  Rust: `Denoiser`, `DenoiseParams` (with FreeSpeech's `normalized()`).
 
 audio.cpp's RNNoise is the newer v0.2 model through ggml (11 MB weights); it
-is not ported — the classic model is what ZER0 ships and was trained for.
+is not ported — the classic model is what FreeSpeech ships and was trained for.
 
 ---
 
 ## C. CUDA: keep the encoders on the GPU, and keep them deterministic
 
-ZER0 runs four models concurrently on one 8 GB RTX 4070; every op that falls
+FreeSpeech runs four models concurrently on one 8 GB RTX 4070; every op that falls
 back to the CPU is a host round-trip per block. Measure with
 `GGML_SCHED_DEBUG=2` and count `## SPLIT` lines and CPU-assigned nodes.
 
@@ -559,7 +559,7 @@ process could produce different bytes. **Verified present in the vendored
 ggml 1.0** (`softmax.cu` and `norm.cu` carry the `see #26385` barriers and
 separate buffers), so no patch is needed. What remains is the guard: a test
 that runs two sessions concurrently in one process and requires byte-identical
-output to each run alone — that is ZER0's Multi-STT shape.
+output to each run alone — that is FreeSpeech's Multi-STT shape.
 
 ### C.4 Re-measure after the pre-encode change
 
@@ -574,7 +574,7 @@ fork's CPU-only special case if direct wins.
 ### D.1 Memory-mapped weights (upstream #195, now on)
 
 CPU and Metal map GGUF bytes instead of copying them; CUDA/Vulkan discrete
-still copy. For ZER0 this changes CPU RSS accounting (shared, evictable pages)
+still copy. For FreeSpeech this changes CPU RSS accounting (shared, evictable pages)
 and makes `no_mmap` a knob worth exposing in the Rust options. For Android
 (§E.6) it is the biggest RSS lever under the low-memory killer.
 
@@ -604,7 +604,7 @@ covers everything and the graph is the full-attention one (bit-identical);
 above ~46 s the bounded-window graph keeps time and scratch linear. In
 between it takes the dense local graph: on the 35 s `dots.wav` that costs
 ~7 % encode time on CUDA (193 → 207 ms) and changes attention numerics.
-For ZER0 (dictation mostly < 20 s) nothing changes; for longer dictation,
+For FreeSpeech (dictation mostly < 20 s) nothing changes; for longer dictation,
 measure the 20–46 s band and consider either lowering the windowed-graph
 threshold for Regular-local runs or a session option to keep full attention
 up to a length cap.
@@ -632,7 +632,7 @@ runtime layout still lands on the repacked dotprod/i8mm GEMM (patch `0102`).
 ### E.3 Always-on VAD on NEON
 
 B.3's NEON kernel set + B.2's role API give FreeSpeech the same Earshot gate
-ZER0 has, with no Rust audio stack.
+FreeSpeech has, with no Rust audio stack.
 
 ### E.4 Threads on big.LITTLE
 
@@ -653,18 +653,18 @@ memory pressure better; measure peak RSS for Nemotron Q8_0 with and without
 
 ---
 
-## F. ZER0 (Handy_V2) integration
+## F. FreeSpeech (Handy_V2) integration
 
-### F.1 What this sync changes for ZER0
+### F.1 What this sync changes for FreeSpeech
 
 - Rust: the fork's Earshot wrapper is now `transcribe_cpp::earshot`;
-  `transcribe_cpp::vad` is Silero's `VadSession`. ZER0 uses the `earshot`
+  `transcribe_cpp::vad` is Silero's `VadSession`. FreeSpeech uses the `earshot`
   crate directly today, so nothing breaks; the native path is §F.4.
 - Weights are memory-mapped on CPU paths; CUDA unchanged.
 - Parakeet/Canary offline transcripts can differ slightly (#252 padding frame),
   and full-attention Parakeet checkpoints use local attention above 20.5 s
   (#199, §D.4).
-- Dynamic architecture plugins must be rebuilt (plugin ABI 3); ZER0 compiles
+- Dynamic architecture plugins must be rebuilt (plugin ABI 3); FreeSpeech compiles
   architectures in, so this does not apply to its default build.
 
 ### F.2 Allowlist in the app
@@ -679,13 +679,13 @@ languages keeps every switch.
 ### F.3 One VAD owner
 
 Today the Rust `earshot` crate gates audio and the engine never sees silence.
-The engine side is ready (§B.3, §B.9): ZER0 swaps its capture chain for
+The engine side is ready (§B.3, §B.9): FreeSpeech swaps its capture chain for
 `VadGate` (replaces `EarshotVad` + `SmoothedVad` + `SpeechClock`),
 `score_frames` (history re-analysis) and `Denoiser` (replaces `nnnoiseless` +
 `Gate` + `denoise_frame`), then drops the `earshot` and `nnnoiseless`
 crates. With capture gating in place its native streams should pass
 `enable_vad = false` so one detector, not two in series, decides (§B.7).
-The app-side recipe is in ZER0's `docs/2026-11-transcribe-fork-handoff.md`.
+The app-side recipe is in FreeSpeech's `docs/2026-11-transcribe-fork-handoff.md`.
 
 ---
 
@@ -731,7 +731,7 @@ no untracked drafts.
 | | Contents | Exit gate |
 |---|---|---|
 | **M0** (done) | upstream 0.4.2 merge, ggml 1.0, deps | ctest, Rust, A/B transcripts |
-| **M1** (core done, §A.5–A.6) | A.0, A.1, allowlist on Nemotron, Parakeet TDT (v3/ultra/redux), Qwen3, R2T2, Granite, Whisper, SenseVoice; Rust, CLI; ZER0 setting pending | byte-identical with empty list ✓; FLEURS allowlist gate ✓; code-switch clips ✓ |
+| **M1** (core done, §A.5–A.6) | A.0, A.1, allowlist on Nemotron, Parakeet TDT (v3/ultra/redux), Qwen3, R2T2, Granite, Whisper, SenseVoice; Rust, CLI; FreeSpeech setting pending | byte-identical with empty list ✓; FLEURS allowlist gate ✓; code-switch clips ✓ |
 | **M2** | B.1–B.3 Earshot fidelity, role API, per-ISA kernels | Rust-reference parity, kernel hash |
 | **M3** | C.1–C.3 CUDA residency + determinism test | split counts down, Multi-STT bytes stable |
 | **M4** | A for Whisper, SenseVoice, LangID-gated auto, Qwen3/R2T2 | per-family gates |

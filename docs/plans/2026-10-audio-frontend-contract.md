@@ -47,7 +47,7 @@ invent silence to make counters line up, count the gap as voiced time, or let
 a compute stall satisfy an acoustic pause timer. Test forced overruns and
 device changes separately from intentional user pauses.
 
-## 3. Preserve ZER0's stop handshake
+## 3. Preserve FreeSpeech's stop handshake
 
 The recorder's existing Stop path requests a callback pause, waits for boundary
 acknowledgement while draining, drains the ring again, observes overruns, then
@@ -77,7 +77,7 @@ new stream automatically.
 
 ## 4. Semantic endpointing proposes a boundary, not text
 
-ZER0 `multi_stt_stream::break_outcome` closes only with the chunk's text present
+FreeSpeech `multi_stt_stream::break_outcome` closes only with the chunk's text present
 and drain lag <= `min(500 ms, configured pause)`. Otherwise it waits, then
 retires after pause + 2500 ms. These are current implementation facts, not
 new recommended defaults. `docs/MULTI_STT_STREAMING.md` explains the word-loss
@@ -169,5 +169,5 @@ Engine: `include/transcribe/vad.h`, `src/transcribe-vad.cpp`,
 and `vad.rs`. App: recorder Stop/overrun paths, `audio/chunk_tap.rs`,
 `multi_stt_stream.rs::break_outcome`, `docs/MULTI_STT_STREAMING.md`,
 `tests/vad_speech_clock_probe.rs`. Locate the peer with the
-[paired-project contract](../zer0-engine-integration.md); recheck working-file
+[paired-project contract](../freespeech-engine-integration.md); recheck working-file
 hashes rather than assuming a branch name fixes the source.

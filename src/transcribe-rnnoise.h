@@ -1,5 +1,5 @@
 // transcribe-rnnoise.h - classic RNNoise noise suppression (xiph/rnnoise,
-// BSD-3-Clause), ported from nnnoiseless 0.5.2 - the crate ZER0 runs - with
+// BSD-3-Clause), ported from nnnoiseless 0.5.2 - the crate FreeSpeech runs - with
 // its bundled model, so nothing is loaded from disk.
 //
 // One 10 ms frame of 48 kHz mono audio per call, in the int16 sample range

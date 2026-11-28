@@ -15,16 +15,16 @@ import subprocess
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--zer0-root", type=Path, required=True)
+    parser.add_argument("--freespeech-root", type=Path, required=True)
     parser.add_argument("--target-dir", type=Path, help="Optional Cargo artifact cache")
     args = parser.parse_args()
     repo = Path(__file__).resolve().parents[2]
-    output = repo / "build" / "zer0-frontend-probe"
-    sources = args.zer0_root.resolve() / "src-tauri" / "src" / "audio_toolkit" / "audio"
+    output = repo / "build" / "freespeech-frontend-probe"
+    sources = args.freespeech_root.resolve() / "src-tauri" / "src" / "audio_toolkit" / "audio"
     for name in ("resampler.rs", "denoise.rs"):
         if not (sources / name).is_file():
             parser.error(f"Missing paired app source: {sources / name}")
-    marker = output / ".zer0-frontend-probe"
+    marker = output / ".freespeech-frontend-probe"
     if output.exists() and any(output.iterdir()) and not marker.exists():
         parser.error(f"Refusing to overwrite an unrelated directory: {output}")
     (output / "src").mkdir(parents=True, exist_ok=True)
@@ -36,7 +36,7 @@ def main():
         hashes[name] = hashlib.sha256(data).hexdigest()
     shutil.copyfile(Path(__file__).with_suffix(".rs"), output / "src" / "main.rs")
     (output / "Cargo.toml").write_text('''[package]
-name = "zer0-frontend-probe"
+name = "freespeech-frontend-probe"
 version = "0.0.0"
 edition = "2021"
 publish = false

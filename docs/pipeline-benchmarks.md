@@ -138,7 +138,7 @@ retain the contaminated report and rerun the complete three-run cases. One
 short fixture is a regression smoke test, not a WER or long-stream acceptance
 test. Add representative short/long/silent/multilingual WAVs before release.
 
-ZER0 has the equivalent app replay runner in `scripts/bench-stt.ts`; its
+FreeSpeech has the equivalent app replay runner in `scripts/bench-stt.ts`; its
 `docs/STT_BENCHMARKS.md` covers native-library selection and live pipeline logs.
 The app replay covers its loaded engine and settings but bypasses microphone,
 VAD, denoise, UI and clipboard. Live pipeline logs measure those separately.

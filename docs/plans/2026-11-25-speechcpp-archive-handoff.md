@@ -5,8 +5,8 @@
 ## Context, in five lines
 
 - **speech.cpp is retired.** It tried to merge this fork and audio.cpp into one C++ engine.
-- **ZER0 (`../Handy_V2`) becomes FreeSpeech.** It keeps `transcribe-cpp` for speech-to-text and adds text-to-speech through a new crate, `../audiocpp-rs` (github.com/NairoDorian/audiocpp-rs). That crate builds audio.cpp v0.9.6 into a shared `audiocpp.dll` that keeps its ggml private. See `../Handy_V2/docs/2026-11-tts-audiocpp-and-freespeech.md`.
-- **Coexistence rule for ZER0:** at most one *static* ggml per binary. `transcribe-cpp` may stay static; `audiocpp` is always shared.
+- **FreeSpeech (`../Handy_V2`) becomes FreeSpeech.** It keeps `transcribe-cpp` for speech-to-text and adds text-to-speech through a new crate, `../audiocpp-rs` (github.com/NairoDorian/audiocpp-rs). That crate builds audio.cpp v0.9.6 into a shared `audiocpp.dll` that keeps its ggml private. See `../Handy_V2/docs/2026-11-tts-audiocpp-and-freespeech.md`.
+- **Coexistence rule for FreeSpeech:** at most one *static* ggml per binary. `transcribe-cpp` may stay static; `audiocpp` is always shared.
 - **audio.cpp has a fork too**, `../audiocpp-fork` (github.com/NairoDorian/audio.cpp), for pull requests to 0xShug0/audio.cpp. The two forks are separate workstreams.
 - **This machine is shared by several agent sessions.** On 2026-11-25 a benchmark here and audio.cpp builds there disturbed each other: the same synthesis varied 20×. Check the CPU load before quoting any timing, and say so when it was not idle.
 
@@ -82,7 +82,7 @@ sccache: caused by: Compiler not supported: "ninja: FATAL: Couldn't parse argume
 
 - Seen 2026-11-25 with Ninja + MSVC 14.52 + sccache, configuring `TRANSCRIBE_SHARED_EMBED=ON` from a superbuild.
 - `bindings/rust/sys/build.rs` sets the C/C++ launchers itself when it finds a cache tool, but then leaves `GGML_CCACHE` at its default, so the `shared` / `dynamic-backends` / `arch-dl` features should hit the same failure on a Windows machine with sccache.
-- ZER0's default static build compiles no `.rc` and is unaffected.
+- FreeSpeech's default static build compiles no `.rc` and is unaffected.
 
 **Fix:** define `GGML_CCACHE=OFF` wherever the build sets `CMAKE_C_COMPILER_LAUNCHER` / `CMAKE_CXX_COMPILER_LAUNCHER` itself: build.rs always, and the root CMakeLists for direct CMake users. A launcher set per language never reaches RC. `../audiocpp-rs/audiocpp-sys/build.rs` does exactly that for audio.cpp.
 
@@ -105,7 +105,7 @@ It is still a patch at ggml 1.0, so ggml-org/ggml has not taken it. **audio.cpp'
   - The waiter yields its core to the other processes' threads and loses its time slice at every barrier.
 - **What audio.cpp gets:** the `pause` branch only. It is open as [0xShug0/audio.cpp#1407](https://github.com/0xShug0/audio.cpp/pull/1407), with all the numbers in `../audiocpp-fork/pr-notes/pr-3-ggml-cpu-msvc-pause.md`.
 
-This fork forces the native pool on every platform (the "OpenMP — CENTRAL POLICY" block in `CMakeLists.txt`), so **ZER0's speech-to-text runs this yield**. Dictating while other work loads the CPU (TTS, a build, a game) is exactly the losing case.
+This fork forces the native pool on every platform (the "OpenMP — CENTRAL POLICY" block in `CMakeLists.txt`), so **FreeSpeech's speech-to-text runs this yield**. Dictating while other work loads the CPU (TTS, a build, a game) is exactly the losing case.
 
 **To check:**
 1. Measure transcribe.cpp under the same load (`n_logical` busy processes; the pool at half the logical CPUs; patch 0001 against a pause-only build).
@@ -120,7 +120,7 @@ This fork's Silero VAD is converted from the official silero-vad 6.2.3 TorchScri
 
 audio.cpp bundles a `silero_vad_16k.safetensors` that matches no official release. Only the STFT basis matches; the conv and LSTM weights differ (snakers4/silero-vad#768). Measured 2026-11-26 on 376 s of speech: audio.cpp's VAD agreed with silero-vad on only 97.4% of the time, and found 64 instead of 79 segments on `samples/death.wav`. With the official v6.2 weights, its segments are identical to silero-vad's.
 
-The fix is open as [0xShug0/audio.cpp#1409](https://github.com/0xShug0/audio.cpp/pull/1409) (notes in `../audiocpp-fork/pr-notes/pr-4-silero-vad-official-weights.md`). Until it lands, ZER0's two engines can disagree on speech segments for the same audio: this fork's VAD is the reference one.
+The fix is open as [0xShug0/audio.cpp#1409](https://github.com/0xShug0/audio.cpp/pull/1409) (notes in `../audiocpp-fork/pr-notes/pr-4-silero-vad-official-weights.md`). Until it lands, FreeSpeech's two engines can disagree on speech segments for the same audio: this fork's VAD is the reference one.
 
 ### 5. Read audio.cpp for optimisations on the families both engines run (research)
 

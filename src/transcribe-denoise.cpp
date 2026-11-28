@@ -1,9 +1,9 @@
 // transcribe-denoise.cpp - capture-side noise suppression (transcribe_denoise_*).
 //
-// The native counterpart of ZER0's denoise_frame
+// The native counterpart of FreeSpeech's denoise_frame
 // (Handy_V2/src-tauri/src/audio_toolkit/audio/denoise.rs): scale to the int16
 // range RNNoise expects, run the network (transcribe-rnnoise.*, a port of the
-// nnnoiseless crate ZER0 runs), mix wet and dry with the dry side delayed the
+// nnnoiseless crate FreeSpeech runs), mix wet and dry with the dry side delayed the
 // frame RNNoise's output lags, apply the speech-probability gate, scale back
 // and clamp. Resampling to and from 48 kHz stays with the caller.
 #include "transcribe-abi.h"
@@ -64,7 +64,7 @@ struct transcribe_denoise {
         grace_left = 0;
     }
 
-    // ZER0's Gate::update.
+    // FreeSpeech's Gate::update.
     float gate(float prob) {
         float target = 0.0f;
         if (params.vad_threshold <= 0.0f) {
@@ -83,7 +83,7 @@ struct transcribe_denoise {
         return gain;
     }
 
-    // ZER0's denoise_frame. `in` may alias `out`.
+    // FreeSpeech's denoise_frame. `in` may alias `out`.
     float process(const float * in, float * out) {
         for (int i = 0; i < k_frame; ++i) {
             scaled_in[i] = std::clamp(in[i] * k_i16, -32768.0f, 32767.0f);

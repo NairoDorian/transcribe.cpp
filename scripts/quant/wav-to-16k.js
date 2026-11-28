@@ -1,5 +1,5 @@
 // Convert a WAV of any PCM/float format to the 16 kHz mono 16-bit PCM that
-// transcribe.cpp accepts. Written because the ZER0 recordings are 48 kHz
+// transcribe.cpp accepts. Written because the FreeSpeech recordings are 48 kHz
 // 32-bit WAVE_FORMAT_EXTENSIBLE and neither ffmpeg nor sox is installed here.
 //
 // Resampling is windowed-sinc low-pass then decimate, not sample dropping:

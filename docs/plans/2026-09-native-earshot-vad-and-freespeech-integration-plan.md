@@ -1,17 +1,17 @@
-# Native Earshot VAD Implementation, Full-Stack C++23 Upgrade & Handy ZER0 Integration Plan
+# Native Earshot VAD Implementation, Full-Stack C++23 Upgrade & Handy FreeSpeech Integration Plan
 
 > **Historical specification; status corrected 2026-10-16.** The native Earshot
 > kernel and the four Rust optimizations landed; full app-to-engine VAD ownership,
-> pre-roll and speech-clock parity did not. ZER0 filters with Rust Earshot and
+> pre-roll and speech-clock parity did not. FreeSpeech filters with Rust Earshot and
 > also inherits enabled engine VAD in native StreamOptions defaults. The proposed
 > FFT sharing, performance figures and parity guarantees below are not evidence
 > that a shared preprocessing pipeline exists. Use the
 > [revised VAD/RNNoise plan](2026-10-three-tier-super-vad-and-firered-architecture-plan.md)
-> and [paired-project contract](../zer0-engine-integration.md) for new work.
+> and [paired-project contract](../freespeech-engine-integration.md) for new work.
 
 
 **Document Version**: 2.1.0  
-**Target Systems**: `transcribe.cpp` (C++23 Standalone ASR Engine, GGML C++23, CUDA C++20) & `Handy_V2` (ZER0 Tauri/Rust Desktop Dictation App)  
+**Target Systems**: `transcribe.cpp` (C++23 Standalone ASR Engine, GGML C++23, CUDA C++20) & `Handy_V2` (FreeSpeech Tauri/Rust Desktop Dictation App)  
 **Date**: September 2026  
 **Status**: Historical; superseded by the October revision
 
@@ -20,7 +20,7 @@
 ## 1. Executive Architecture & Strategic Motivation
 
 ### 1.1 The Root Problem: App-Layer vs. Engine-Layer VAD Friction
-In the current Handy ZER0 dictation architecture, Voice Activity Detection (VAD) runs in the host application layer (Rust/Tauri) using the `earshot` crate (v1.2.2) combined with `SmoothedVad`. While this prevents ambient silence from flooding the ASR inference queue, it introduces three major engineering friction points:
+In the current Handy FreeSpeech dictation architecture, Voice Activity Detection (VAD) runs in the host application layer (Rust/Tauri) using the `earshot` crate (v1.2.2) combined with `SmoothedVad`. While this prevents ambient silence from flooding the ASR inference queue, it introduces three major engineering friction points:
 
 1. **Cross-Boundary Jitter & Buffer Ping-Pong**:
    - Audio captured at 44.1/48 kHz via CPAL is resampled to 16 kHz and segmented into 16 ms (256-sample) frames.
@@ -40,10 +40,10 @@ In the current Handy ZER0 dictation architecture, Voice Activity Detection (VAD)
 
 ---
 
-### 1.2 Required ZER0 UI parity: acceptance goals
-A non-negotiable requirement of moving VAD into `transcribe.cpp` is that **every single feature, UI control, and telemetry metric in Handy ZER0 must remain 100% functional and backward-compatible**:
+### 1.2 Required FreeSpeech UI parity: acceptance goals
+A non-negotiable requirement of moving VAD into `transcribe.cpp` is that **every single feature, UI control, and telemetry metric in Handy FreeSpeech must remain 100% functional and backward-compatible**:
 
-| ZER0 App Feature | Current Implementation | Implementation with Engine-Native VAD | Acceptance Goal |
+| FreeSpeech App Feature | Current Implementation | Implementation with Engine-Native VAD | Acceptance Goal |
 |---|---|---|---|
 | **VAD Sensitivity Slider** (`Settings → Advanced`) | Modifies `vad_threshold_earshot` (0.05–0.95, default 0.50). | Sent to engine via `transcribe_stream_params::vad_threshold` and live setter `transcribe_stream_set_vad_threshold(session, val)`. | **100% Exact** (Dynamic runtime adjustment without restarting stream). |
 | **VAD Hotkey Shortcuts** | Calls `shortcut::change_vad_threshold_setting`. | Updates local state and propagates via `transcribe_stream_set_vad_threshold`. | **100% Exact**. |
@@ -370,7 +370,7 @@ Stage 1 provides 100% feature parity immediately. Stage 2 eliminates the Rust/Ca
 
 ---
 
-## 7. Handy ZER0 Immediate Optimization Suite
+## 7. Handy FreeSpeech Immediate Optimization Suite
 
 While native VAD integration proceeds, `Handy_V2` can immediately fix 4 critical performance bottlenecks in its existing Rust audio pipeline:
 
@@ -483,7 +483,7 @@ fn is_frame_active(frame: &[f32], threshold_dbfs: f32) -> bool {
    - Confirm CUDA nvcc targets compile with `-std=c++20 -Xcompiler=/Zc:preprocessor`.
    - Confirm all 20 architecture plugins (`transcribe-arch-*`), tests, and examples inherit and compile with C++23.
 2. **Overlay & Speaking Telemetry Verification**:
-   - Start recording in Handy ZER0.
+   - Start recording in Handy FreeSpeech.
    - Verify floating overlay turns active when speech starts and remains solid during natural inter-word pauses.
    - Verify Words-Per-Minute (WPM) calculation matches historical data.
 3. **Settings UI Dynamic Threshold Verification**:
@@ -494,5 +494,5 @@ fn is_frame_active(frame: &[f32], threshold_dbfs: f32) -> bool {
    - In History page, click "Re-analyze Audio".
    - Confirm calculated `speech_duration_ms` matches exact values produced by the native engine.
 5. **Memory Profiling**:
-   - Run 1-hour continuous audio capture in Handy ZER0 under Visual Studio Diagnostic Tools / Heap Profiler.
+   - Run 1-hour continuous audio capture in Handy FreeSpeech under Visual Studio Diagnostic Tools / Heap Profiler.
    - Confirm audio capture thread performs **zero heap allocations**.

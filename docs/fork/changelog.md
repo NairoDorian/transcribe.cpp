@@ -226,7 +226,7 @@ Verification:
   The model started the term and the boost pulled the next piece, and then
   the model ended the word.
 
-ZER0 effect: Parakeet models now report `Feature::Vocabulary`, so ZER0's
+FreeSpeech effect: Parakeet models now report `Feature::Vocabulary`, so FreeSpeech's
 batch runs send the custom words to Parakeet, Nemotron, Ultra and Redux and
 skip the fuzzy post-correction for those runs. Live streams still send no
 vocabulary.
@@ -235,7 +235,7 @@ vocabulary.
 
 - The Parakeet TDT / RNN-T GPU decoder (`1f6df3c4`) no longer runs by
   default on an integrated GPU (ggml's `IGPU` device type), where it was
-  slower than the host decoder (ZER0's A/B on Intel Iris Xe via Vulkan:
+  slower than the host decoder (FreeSpeech's A/B on Intel Iris Xe via Vulkan:
   Nemotron decode 107 → 158 ms, Parakeet Redux, v3 and Ultra 3-9 % slower in
   total). `TRANSCRIBE_PARAKEET_DEVICE_DECODER=1` still forces it. Discrete
   CUDA, ROCm and Vulkan GPUs are unchanged. Verified on the same laptop:
@@ -295,7 +295,7 @@ The whole-fork review in [audit-2026-11-17.md](audit-2026-11-17.md):
 - `abf9afef`: a UTF-8 code-page manifest for the Windows executables.
 - `c4463aec`, `a50b3bf7`, `b6e0c294`: the SIMD Earshot engine (the network
   scores every frame), the capture-side speech gate, batch scoring, and native
-  RNNoise with ZER0's denoise wrapper.
+  RNNoise with FreeSpeech's denoise wrapper.
 
 ## 2026-10 — upstream syncs
 

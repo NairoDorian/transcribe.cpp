@@ -121,16 +121,16 @@ compromise.
 - Optimization round 2026-09-26 (CUDA 2×, CPU up to 3.2×, Android build): see
   `docs/porting/parakeet-optimization-2026-09-26.md`; method in `docs/tools/profiling-nsys.md`.
 - Decoder (≈57 ms on every backend, host-bound) is now the largest GPU cost — next target.
-- ZER0 (Handy_V2): must ship a transcribe library built with patch 0003 before listing
+- FreeSpeech (Handy_V2): must ship a transcribe library built with patch 0003 before listing
   redux; ultra works with any current build.
 - Stage 6/7 (publication benchmarks on the reference rigs, full WER sweeps across
   FLEURS languages) not run.
 
-## 7. ZER0 (Handy_V2) catalog entries
+## 7. FreeSpeech (Handy_V2) catalog entries
 
 Ready to paste into `src-tauri/src/catalog/catalog.json` (`models` array). Revisions and
-hashes are the published Hub state. ZER0's own ranking fields (`speed_score`,
-`accuracy_score`, `recommended`, `recommended_rank`) are left for ZER0 to set.
+hashes are the published Hub state. FreeSpeech's own ranking fields (`speed_score`,
+`accuracy_score`, `recommended`, `recommended_rank`) are left for FreeSpeech to set.
 **Redux requires a transcribe library built from a fork commit that includes
 `patches/ggml/0102-tq1_g128-ternary.patch`**; older builds reject its GGUFs
 (unknown tensor type 96). Ultra loads in any current build.

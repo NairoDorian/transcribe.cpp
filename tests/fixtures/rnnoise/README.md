@@ -1,7 +1,7 @@
 # RNNoise fixtures
 
 Golden output of `nnnoiseless` 0.5.2 (`default-features = false`, the crate
-and configuration ZER0 runs), used by `tests/rnnoise_unit.cpp`:
+and configuration FreeSpeech runs), used by `tests/rnnoise_unit.cpp`:
 
 - `nnnoiseless.out.i16`: denoised samples, rounded and clamped to int16, raw
   little-endian;

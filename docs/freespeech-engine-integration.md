@@ -1,11 +1,11 @@
-# ZER0 and transcribe.cpp: paired development contract
+# FreeSpeech and transcribe.cpp: paired development contract
 
 Last audited: 2026-11-26 (baseline traps; the research follow-up below is dated
 2026-10-16). This is durable project context, not a claim that two working
 trees, branch tips, dependency locks or built binaries are identical.
 
-ZER0 (`Handy_V2`) and this transcribe.cpp fork are complementary projects. The
-engine supplies speech inference and reusable audio primitives; ZER0 supplies
+FreeSpeech (`Handy_V2`) and this transcribe.cpp fork are complementary projects. The
+engine supplies speech inference and reusable audio primitives; FreeSpeech supplies
 the desktop capture pipeline, settings, diagnostics and user workflows. For a
 change spanning their boundary, inspect both implementations locally before
 deciding where it belongs. Neither project's prose overrides the other's code.
@@ -15,7 +15,7 @@ deciding where it belongs. Neither project's prose overrides the other's code.
 | Project | Usual local path | First reads |
 | --- | --- | --- |
 | Engine | `C:/Users/Z/Downloads/PROJECTS/transcribe-fork` | `AGENTS.md`, `CONTRIBUTING.md`, this note |
-| ZER0 app | `C:/Users/Z/Downloads/PROJECTS/Handy_V2` | `AGENTS.md`, `docs/TRANSCRIBE_CPP_INTEGRATION.md`, `docs/PERFORMANCE.md` |
+| FreeSpeech app | `C:/Users/Z/Downloads/PROJECTS/Handy_V2` | `AGENTS.md`, `docs/TRANSCRIBE_CPP_INTEGRATION.md`, `docs/PERFORMANCE.md` |
 
 Try the sibling `../Handy_V2` in a normal checkout. In a managed worktree it may
 not be a sibling: use the local path above or an explicit user-provided path.
@@ -32,7 +32,7 @@ The app's reciprocal note links back to this contract and the
 
 ## Trace the boundary in both directions
 
-| Concern | Engine sources | ZER0 sources |
+| Concern | Engine sources | FreeSpeech sources |
 | --- | --- | --- |
 | Public PCM/API contract | `include/transcribe.h`, `include/transcribe/vad.h` | `src-tauri/src/managers/transcription.rs`, `src-tauri/Cargo.toml`, `src-tauri/Cargo.lock` |
 | Stream defaults, lifecycle and telemetry | `src/transcribe-asr.cpp`, `bindings/rust/transcribe-cpp/src/streaming.rs`, `session.rs` | StreamOptions builders, workers and StreamRouter in `managers/transcription.rs` |
@@ -51,7 +51,7 @@ was removed. Before Silero integration the fork's Earshot files were also called
 1. Establish the actual consumer: branch/dirty state, Cargo git revision, model
    features and native build identity. `TRANSCRIBE_DIR` or
    `TRANSCRIBE_PREBUILT_DIR` can make the loaded library differ from Cargo.lock.
-   A local engine edit is not automatically used by ZER0. Its runner may update
+   A local engine edit is not automatically used by FreeSpeech. Its runner may update
    git pins before a build; account for that during a controlled comparison.
 2. Trace one piece of audio from capture to feed/finalize and back to displayed
    text/telemetry. Include off/error/cancel paths, native vs batch, imported
@@ -76,39 +76,39 @@ was removed. Before Silero integration the fork's Earshot files were also called
 
 - Since fork `cd790da1` (2026-11-26) the engine's CPU thread pools start
   paused, and ggml's barrier yields only when the pool's threads outnumber
-  the usable CPUs (patch `0104`). For ZER0: on CUDA, a model's CPU fallback
+  the usable CPUs (patch `0104`). For FreeSpeech: on CUDA, a model's CPU fallback
   pool no longer spins at load, and CPU-mode dictation next to other CPU
-  load (a build, TTS, a game) is several times faster. No ZER0 change is
+  load (a build, TTS, a game) is several times faster. No FreeSpeech change is
   needed. When timing CPU inference, test with outside load as well as on
   an idle machine (`docs/fork/audit-2026-11-25.md`, item 19).
-- Since ZER0 `a12ca902` (2026-11-17) the app's capture runs this engine's
+- Since FreeSpeech `a12ca902` (2026-11-17) the app's capture runs this engine's
   `VadGate` (wrapped as `SpeechGate`) and `Denoiser`; the Rust `earshot` /
   `nnnoiseless` copies, `Hysteresis` and `SmoothedVad` are gone from the app.
   Every native stream it opens passes `enable_vad = false` (live builder,
   `benchmark_stream`, `replay_stream_once`), so the activity gate is no longer
   a second detector in series. A change to `transcribe_vad_gate_*` or
-  `transcribe_denoise_*` now changes ZER0's capture: check its gate tests
+  `transcribe_denoise_*` now changes FreeSpeech's capture: check its gate tests
   (`audio_toolkit/vad/gate.rs`), the recorder tests and
   `tests/vad_speech_clock_probe.rs` against the new build.
-- ZER0 feeds the gate exactly one 256-sample frame per `feed` and reads
+- FreeSpeech feeds the gate exactly one 256-sample frame per `feed` and reads
   `voiced` / `last_score` / `audio`; it does not read the gate's own speech
   clock (its `SpeechClock` counts `voiced` with a per-recording pause hold) and
   never calls `finish` (no partial frame). Since 2026-11-18 (pin `8b27bc6b`)
   it passes **no** `exit_threshold`: the gate derives `max(t - 0.15, 0.01)`
-  and re-derives it on every `set_threshold`, which is what ZER0's VAD slider
+  and re-derives it on every `set_threshold`, which is what FreeSpeech's VAD slider
   needs mid-recording. Until then it passed that value explicitly, and an
   explicit exit is the caller's fixed edge across threshold changes
   (`1f6df3c4`), so the slider moved only the entry edge. A change to
-  `derived_exit` changes ZER0: its `gate.rs` test
+  `derived_exit` changes FreeSpeech: its `gate.rs` test
   `the_exit_edge_follows_every_threshold_change` checks every verdict against
   the rule.
-- Architecture plugins: ZER0 builds no `arch-dl` posture. Its
+- Architecture plugins: FreeSpeech builds no `arch-dl` posture. Its
   `arch_plugins.rs` registers, in order, `<exe>/arch`, `<exe>`,
   `<exe>/plugins`, `<app data>/plugins`, `<app data>/arch`; since
   2026-11-18 it no longer registers its models folder, which would have
   undone the model-folder refusal of `502ce99c` (registered directories are
   searched first).
-- **Fixed after `8b27bc6b` (2026-11-18), found by ZER0's A/B of `cfb07a12` →
+- **Fixed after `8b27bc6b` (2026-11-18), found by FreeSpeech's A/B of `cfb07a12` →
   `8b27bc6b`:** the Parakeet GPU decoder (`1f6df3c4`) was on for every Vulkan
   device, and on an integrated GPU (Intel Iris Xe) it is slower than the host
   decoder: Nemotron batch 490 → 540 ms (decode 107 → 158), Parakeet Redux
@@ -124,10 +124,10 @@ was removed. Before Silero integration the fork's Earshot files were also called
   identical in every arm. The choice is per session from that model's own
   device, so a Multi-STT set with one model on CUDA and one on the iGPU
   gets each its own decoder. The app
-  needs only the pin bump. Also measured by ZER0: the step pipeline is
+  needs only the pin bump. Also measured by FreeSpeech: the step pipeline is
   neutral on Vulkan (R2T2 streaming: event waits move into `tensor_get`, the
-  step loop is unchanged). Full tables in ZER0's `docs/STT_BENCHMARKS.md`.
-- ZER0's `build.rs` copies `share/licenses/transcribe/*` from the install
+  step loop is unchanged). Full tables in FreeSpeech's `docs/STT_BENCHMARKS.md`.
+- FreeSpeech's `build.rs` copies `share/licenses/transcribe/*` from the install
   prefix (the parent of `DEP_TRANSCRIBE_CPP_INCLUDE_DIR`) into its bundle's
   resources. Keep that install path, or tell the app when it moves.
 - RNNoise is optional, 48 kHz / 10 ms, framed by the app. Its probability gate
@@ -151,7 +151,7 @@ VAD `de75ca13` as a merge. It landed on `main` as `49c5765a` (2026-11-14) and
 was deleted; upstream is merged through `a0729fa5` since. Recheck remote tips
 and compare histories before a future synchronization.
 
-The [September plan](plans/2026-09-native-earshot-vad-and-zer0-integration-plan.md)
+The [September plan](plans/2026-09-native-earshot-vad-and-freespeech-integration-plan.md)
 is historical. The [revised VAD plan](plans/2026-10-three-tier-super-vad-and-firered-architecture-plan.md)
 defines remaining work; the feature's presence in a plan is not implementation.
 

@@ -1,7 +1,7 @@
 // transcribe-vad-gate.cpp - capture-side speech gate (transcribe_vad_gate_*)
 // and batch Earshot scoring (transcribe_vad_score_frames).
 //
-// The gate is the native counterpart of ZER0's Rust capture VAD
+// The gate is the native counterpart of FreeSpeech's Rust capture VAD
 // (Handy_V2/src-tauri/src/audio_toolkit/vad/{earshot,smoothed,mod}.rs and the
 // recorder's SpeechClock), state machine for state machine, so the app can
 // drop that stack without changing what it releases:
@@ -30,7 +30,7 @@ constexpr int64_t  k_frame    = transcribe::earshot::k_frame_samples;  // 16 ms
 constexpr uint32_t k_frame_ms = 16;
 
 // Whole detector frames covering `ms`, rounded up so a duration is never
-// shortened (ZER0's frames_for_duration_ms).
+// shortened (FreeSpeech's frames_for_duration_ms).
 uint32_t frames_for_ms(uint32_t ms) {
     const uint64_t num = static_cast<uint64_t>(ms) * 16000u;
     const uint64_t den = static_cast<uint64_t>(k_frame) * 1000u;
@@ -321,7 +321,7 @@ transcribe_status transcribe_vad_gate_set_threshold(transcribe_vad_gate * gate, 
     if (gate == nullptr || !threshold_ok(threshold)) {
         return TRANSCRIBE_ERR_INVALID_ARG;
     }
-    // Like swapping ZER0's Hysteresis: new edges, the gate closes, and the
+    // Like swapping FreeSpeech's Hysteresis: new edges, the gate closes, and the
     // next frame clearing the new threshold re-enters. Detector and smoother
     // state are kept, so this is safe mid-recording.
     gate->threshold = threshold;

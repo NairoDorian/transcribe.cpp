@@ -13,8 +13,8 @@ revision supersedes the previous eight revisions and their illustrative APIs.
 > fidelity and per-ISA kernels (§B.1–B.3) come first. Both Silero and Earshot
 > are now on `main`.
 
-Read [the paired-project contract](../zer0-engine-integration.md) before working
-on either repository. ZER0 is the reference consumer for this fork; engine
+Read [the paired-project contract](../freespeech-engine-integration.md) before working
+on either repository. FreeSpeech is the reference consumer for this fork; engine
 changes must be checked against its actual Rust call sites and capture behavior.
 Keep the engine reusable for other consumers, including a future Android client.
 No Android checkout or battery measurements were examined for this revision.
@@ -50,21 +50,21 @@ not instructions to keep future development on old revisions.
 | Upstream VAD | `de75ca13` | Standalone Silero VAD role, probabilities, offline segmentation, bindings and tests |
 | Upstream main | `b61b7f93` | Contains VAD through `c63b18e2` / PR #201, merged 2026-10-10 |
 | Local VAD integration | `codex/vad-integration`, based on fork main | Upstream VAD merge prepared without committing; inspect Git status before assuming it is landed |
-| ZER0 | `Handy_Multi_STT`, HEAD `51a69d55` | Capture uses Rust Earshot and optional Rust RNNoise |
-| ZER0 dependency | Working `Cargo.lock`: `468e8776`; HEAD lock: `ba949120` | The dependency/API update is uncommitted; a built binary can use a prebuilt override instead |
+| FreeSpeech | `Handy_Multi_STT`, HEAD `51a69d55` | Capture uses Rust Earshot and optional Rust RNNoise |
+| FreeSpeech dependency | Working `Cargo.lock`: `468e8776`; HEAD lock: `ba949120` | The dependency/API update is uncommitted; a built binary can use a prebuilt override instead |
 
 This integration preserves fork Earshot in `src/transcribe-earshot.{h,cpp}` and
 the upstream role dispatcher in `src/transcribe-vad.{h,cpp}`. Both public APIs
 remain distinct. Rust retains `VoiceActivityDetector` through `earshot.rs` and
 adds `VadSession` through `vad.rs`. Renaming these internal files is merge
-reconciliation, not adoption of a new capture pipeline by ZER0.
+reconciliation, not adoption of a new capture pipeline by FreeSpeech.
 
 ### What exists and what does not
 
 | Capability | Verified current behavior | Remaining work |
 | --- | --- | --- |
-| Capture VAD | ZER0's Rust Earshot, 256 samples / 16 ms | Explicitly assign one owner per audio source |
-| Embedded engine VAD | Native ASR streams default `enable_vad=true` | ZER0 uses defaults, so Rust filtering can be followed by another Earshot evaluation per model |
+| Capture VAD | FreeSpeech's Rust Earshot, 256 samples / 16 ms | Explicitly assign one owner per audio source |
+| Embedded engine VAD | Native ASR streams default `enable_vad=true` | FreeSpeech uses defaults, so Rust filtering can be followed by another Earshot evaluation per model |
 | Standalone model VAD | Upstream Silero, 512 samples / 32 ms, GGML; CPU default | Integrate with app deliberately; it is not auto-inserted before ASR |
 | Partial-frame buffering | Silero role retains remainder and flushes final padded frame | Fork embedded Earshot still lacks carry-over between arbitrary ASR feed sizes |
 | Live endpoint events | Latest Silero API returns streaming probabilities | START/END iterator was removed during upstream review; design live policy separately |
@@ -73,7 +73,7 @@ reconciliation, not adoption of a new capture pipeline by ZER0.
 | RNNoise | Rust `nnnoiseless` 0.5.2, optional, before Earshot | No engine denoiser or migration is present |
 | FireRed / Smart Turn | No runtime implementations in the inspected projects | Intake, reference contracts, implementation and validation are future work |
 
-The old claim that ZER0 does not use engine VAD is false: its native stream
+The old claim that FreeSpeech does not use engine VAD is false: its native stream
 builders use `StreamOptions { family, ..Default::default() }`, whose VAD default
 is true. Its slider and toggle currently control the Rust capture detector;
 the app does not use engine VAD telemetry for its speech UI.
@@ -139,7 +139,7 @@ probability gate and VoxLock are separately named controls; no hidden gate may
 be presented as disabled. Diagnostics may run shadow scoring for experiments,
 but only one policy owns production retention and the published speech clock.
 
-## 3. Compatibility requirements from ZER0
+## 3. Compatibility requirements from FreeSpeech
 
 Read the actual constants and state machines in the peer checkout, not just
 this snapshot. At audit time:
@@ -233,7 +233,7 @@ dtype, frontend, reset behavior and representative audio before writing kernels.
 
 The authors' 97.57% F1 / 99.60% AUC figures are for non-streaming FireRedVAD on
 FLEURS-VAD-102. They are not a measurement of Stream-VAD, this GGML port, the
-cascade, or ZER0 transcription. The upstream Stream-VAD reference lists 567,937
+cascade, or FreeSpeech transcription. The upstream Stream-VAD reference lists 567,937
 parameters; any proposed 1.2 MB artifact needs an explicit dtype and conversion.
 
 The frontend uses 80-bin Kaldi FBank, 25 ms windows, 10 ms hops, CMVN and
@@ -381,7 +381,7 @@ ring as soon as each analyzer's input is available.
   generators and targeted fixture tests. See the dated
   [verification log](2026-10-vad-integration-verification.md) for passed checks
   and the remaining GPU, plugin, model and app acceptance work.
-- [ ] Make VAD ownership explicit in every ZER0 stream builder, including
+- [ ] Make VAD ownership explicit in every FreeSpeech stream builder, including
   benchmark/replay paths. A disable toggle must have a documented whole-path
   meaning. Compare output before changing any default.
 - [ ] Remove resampler allocations and reduce audio fan-out copies, as separate

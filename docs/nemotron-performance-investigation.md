@@ -56,12 +56,12 @@ not an exhaustive benchmark of every intervening commit.
    Mel, encode and decode now accumulate separately, including finalization.
    Debug chunk records expose graph build/allocation/compute, readback, cache
    rotation, decoding and other host time.
-5. ZER0 followed a pinned Git native dependency, so sibling source edits alone
+5. FreeSpeech followed a pinned Git native dependency, so sibling source edits alone
    did not reach the app. Reinstalled native DLLs could also remain stale beside
    the executable. Prebuilt-directory watchers and development DLL refresh fix
    that path. Startup logs identify the native version/build; measurements
    fingerprint the actual staged binaries.
-6. ZER0's file/live log merge could remove legitimate records, and a UTF-8 tail
+6. FreeSpeech's file/live log merge could remove legitimate records, and a UTF-8 tail
    boundary could blank the console. It now reads one bounded durable source,
    preserves repeated records and reuses unchanged rows. All levels are
    captured to terminal/file, including when `RUST_LOG=warn` is inherited.
@@ -141,15 +141,15 @@ Milliseconds for the 11-second fixture; lower is better. Every value averages ru
 | Nemotron Q8 stream | 26479.0 | 1574.8 | 8812.4 | 577.8 |
 | Parakeet v3 Q4 batch | 1402.1 | 840.3 | 130.4 | 134.7 |
 
-*Qwen uses the separately measured five-worker tuning cohort, now selected as its automatic limit. The earlier complete `verified-after` suite used four and flagged a CPU regression. Five recovered near-baseline CPU throughput; it did not demonstrate a universal speedup over the original fork. The selected source was rebuilt into the native install and ZER0. At the user’s request, no further benchmark or test run was started after the instruction to conclude.
+*Qwen uses the separately measured five-worker tuning cohort, now selected as its automatic limit. The earlier complete `verified-after` suite used four and flagged a CPU regression. Five recovered near-baseline CPU throughput; it did not demonstrate a universal speedup over the original fork. The selected source was rebuilt into the native install and FreeSpeech. At the user’s request, no further benchmark or test run was started after the instruction to conclude.
 
 The Nemotron improvement comes primarily from removing affinity manipulation and parking competing CPU pools. CUDA still performs mel and decoder work on CPU, explaining the large CUDA wall-time gain. Small differences, including Parakeet CUDA, are within ordinary run-to-run variation; not every model became faster in every configuration.
 
 ### Fresh upstream application comparison
 
-These are the complete app replay suites (`verified-app` and `verified-upstream-app`). They include the app’s loaded session and postprocessing path. Resolved language options differ between the apps in some cases (for example upstream Nemotron uses `en-US`, while ZER0 uses no hint); therefore these are integration measurements, not an isolated native-engine A/B. The ZER0 suite predates the final Qwen five-worker default.
+These are the complete app replay suites (`verified-app` and `verified-upstream-app`). They include the app’s loaded session and postprocessing path. Resolved language options differ between the apps in some cases (for example upstream Nemotron uses `en-US`, while FreeSpeech uses no hint); therefore these are integration measurements, not an isolated native-engine A/B. The FreeSpeech suite predates the final Qwen five-worker default.
 
-| Model / backend / mode | Upstream Handy (ms) | ZER0 (ms) |
+| Model / backend / mode | Upstream Handy (ms) | FreeSpeech (ms) |
 |---|---:|---:|
 | Nemotron Q8 / CPU / batch | 1194.9 | 1046.2 |
 | Nemotron Q8 / CPU / stream | 2801.9 | 1605.7 |
@@ -169,10 +169,10 @@ These are the complete app replay suites (`verified-app` and `verified-upstream-
 ### Validation already completed
 
 - Native Release builds, teardown lint and 40/40 CTest cases passed, including optimizer numerical/storage checks.
-- Rebuilt ZER0: 407 Rust tests passed, 1 ignored. Frontend typecheck/lint and benchmark-script bundling passed.
+- Rebuilt FreeSpeech: 407 Rust tests passed, 1 ignored. Frontend typecheck/lint and benchmark-script bundling passed.
 - Upstream Handy: 270 Rust tests passed; rustfmt passed and clippy completed with nonfatal warnings.
 - Complete native and app CPU/CUDA suites ran; all successful configurations retained transcript parity. Timing gate failures are retained in the reports.
-- Verified Debug records in both stderr and the actual ZER0 log despite inherited `RUST_LOG=warn`; streaming logs include real chunk-stage breakdowns.
+- Verified Debug records in both stderr and the actual FreeSpeech log despite inherited `RUST_LOG=warn`; streaming logs include real chunk-stage breakdowns.
 
 ### CUDA graphs and graph optimizer
 
@@ -186,7 +186,7 @@ Keep both off by default. CUDA graphs reduced Granite CUDA time from 401.0 to 31
 - `verified-before` / `verified-after`: controlled original/fixed fork comparison, with the Qwen tuning caveat above.
 - `verified-upstream` plus `verified-upstream-nemotron`: fresh upstream native comparison. The first Nemotron attempt rejected `en`; the corrected runner supplies no explicit hint and all eight Nemotron cases passed.
 - `graphs-*` and `qwen-threads-*`: retained optimization experiments, with no slow runs silently discarded.
-- Final local native install: `build/diagnostics/install`; rebuilt app: `../Handy_V2/src-tauri/target/debug/zer0.exe`.
+- Final local native install: `build/diagnostics/install`; rebuilt app: `../Handy_V2/src-tauri/target/debug/freespeech.exe`.
 
 ## Per-stage pipeline instrumentation (2026-09-21)
 

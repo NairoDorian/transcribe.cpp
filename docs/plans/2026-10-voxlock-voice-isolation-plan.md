@@ -3,7 +3,7 @@
 Date: 2026-10-16. Status: researched proposal; no VoxLock model was downloaded,
 executed, converted or integrated into either application. This plan complements
 the [VAD/frontend roadmap](2026-10-three-tier-super-vad-and-firered-architecture-plan.md)
-and [paired-project contract](../zer0-engine-integration.md).
+and [paired-project contract](../freespeech-engine-integration.md).
 
 ## Decision
 
@@ -12,7 +12,7 @@ near other talkers, TV or shared-office speech. It produces a cleaned waveform;
 it is neither a VAD nor a turn-completion detector. RNNoise mainly addresses
 noise, while voice isolation addresses which speaker should reach ASR.
 
-The preferred first ZER0 mode is explicit enrollment using a clean voice sample,
+The preferred first FreeSpeech mode is explicit enrollment using a clean voice sample,
 with isolation off by default. Retain a normal dictation mode and raw recording
 for controlled recovery/comparison where the user's recording settings allow.
 Keep profile selection in the app and reusable signal/model processing in the
@@ -115,7 +115,7 @@ but insufficient. [Published precision/performance comparison](https://pypi.org/
 ## 5. Source review: integration issues to resolve
 
 1. `VoxLock.__init__` can fall back to FP32 filenames when the requested chunk
-   artifact is absent. ZER0 must verify the exact model pair/hash and report
+   artifact is absent. FreeSpeech must verify the exact model pair/hash and report
    load errors instead of silently changing its resource budget.
 2. `Stream.flush()` returns empty while the initial head has at most 256 samples;
    add tiny-input vectors. General streamed flush output must be bounded by the
@@ -137,7 +137,7 @@ but insufficient. [Published precision/performance comparison](https://pypi.org/
 [Stream implementation](https://github.com/arbazsiddiqui/voxlock/blob/08ed37cbb79f449ca6b499bc23fb14138b207bfd/voxlock/core.py),
 [adapter lifecycle](https://github.com/arbazsiddiqui/voxlock/blob/08ed37cbb79f449ca6b499bc23fb14138b207bfd/voxlock/pipecat.py).
 These are source-level review findings; no model execution has confirmed their
-audible impact in ZER0.
+audible impact in FreeSpeech.
 
 ### Wrapper counterexamples now reproduced without weights
 
@@ -228,7 +228,7 @@ silently removing non-enrolled meeting speakers would be incorrect.
 | --- | --- | --- |
 | V0: intake | Follow `porting-1-intake`; pin code/weights/conditioning/frontend/license, inventory GGML ops and both subgraphs | New audio-output role/lifecycle agreed; reference dtype selected; no ASR/VAD API abuse |
 | V1: oracle | Pinned ONNX/PyTorch comparison environment; enroll outputs, per-chunk h/c, windowed frames, final waveform and real-length manifest | Ragged/chunked/full-file contract documented, including current tiny-input/flush differences |
-| V2: product feasibility | Offline replay plus paced 40/80/160 ms chunks, explicit samples; actual ZER0 ASR families; raw/RNNoise baselines | Target leakage improves without unacceptable caller deletion, clean-speech or short-command regressions; concurrent CPU/latency budgets pass |
+| V2: product feasibility | Offline replay plus paced 40/80/160 ms chunks, explicit samples; actual FreeSpeech ASR families; raw/RNNoise baselines | Target leakage improves without unacceptable caller deletion, clean-speech or short-command regressions; concurrent CPU/latency budgets pass |
 | V3: native reference port | Follow convert/C++ stages for `voxlock`; enrollment and separator subgraphs, reference dtype, exact synthesis/scaling | Tensor/state and waveform parity against V1; no partial port presented as a shipping frontend |
 | V4: paired opt-in app | One engine source context, warm model/conditioning, optional profile UI/storage, source map, diagnostics and fail/reset/drain policy | Hotkey unchanged when off; manual stop preserves tail; cancel releases leases; 1/9-model fan-out shares processed PCM |
 | V5: quantization/release | Per-precision quality/performance, packaging and native-build provenance; reciprocal docs | Full held-out and sustained-load checks pass; download sizes/CPU requirements accurate; default remains off until an explicit product decision |
@@ -272,7 +272,7 @@ the porting review establishes a need.
   removing a model/profile leaves no mandatory runtime/model load. Preserve the
   existing raw-recording policy rather than forcing voice-sample retention.
 
-No benchmark in this review establishes a ZER0 quality gain. The next action is
+No benchmark in this review establishes a FreeSpeech quality gain. The next action is
 V0/V1 plus a small feasibility replay, after the shared ownership/timing work in
 the main roadmap. A large native port should follow evidence of product value.
 

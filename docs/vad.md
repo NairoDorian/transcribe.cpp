@@ -8,9 +8,9 @@ retains `transcribe_vad_init` / `transcribe_vad_process_frame` and the Rust
 Silero uses a loaded VAD model and a `transcribe_vad_session` / Rust `VadSession`.
 
 Neither loading a VAD model nor calling its streaming API inserts it into an
-ASR session or changes ZER0's capture ownership. ZER0 still filters with Rust
+ASR session or changes FreeSpeech's capture ownership. FreeSpeech still filters with Rust
 Earshot and inherits the embedded engine VAD default on native streams. See the
-[paired-project contract](zer0-engine-integration.md) and the
+[paired-project contract](freespeech-engine-integration.md) and the
 [master plan](plans/2026-11-fork-master-plan.md) §B.
 
 ## Capture frontend (embedded, nothing to load)
@@ -27,7 +27,7 @@ a capture chain, all with bundled weights:
 
 A typical chain: microphone → 48 kHz frames → `Denoiser` → 16 kHz →
 `VadGate` → the ASR stream. Resampling is the caller's. These are ports of
-ZER0's Rust stack (`earshot` crate + `SmoothedVad` + `SpeechClock`,
+FreeSpeech's Rust stack (`earshot` crate + `SmoothedVad` + `SpeechClock`,
 `nnnoiseless` + its gate) with matching behaviour; the master plan §B.9 has
 the parity and speed figures.
 

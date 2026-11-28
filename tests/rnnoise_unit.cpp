@@ -2,7 +2,7 @@
 // naive DFT, its inverse, and denoiser invariants (silence in, silence out;
 // reset reproduces; in-place equals out-of-place; bounded output; speech
 // probability in [0, 1]); and the output against nnnoiseless 0.5.2, the crate
-// ZER0 runs (tests/fixtures/rnnoise).
+// FreeSpeech runs (tests/fixtures/rnnoise).
 #include "transcribe-rnnoise.h"
 #include "wav.h"
 

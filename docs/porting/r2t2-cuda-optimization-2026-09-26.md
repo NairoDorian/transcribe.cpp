@@ -18,7 +18,7 @@ Method: [profiling-nsys.md](../tools/profiling-nsys.md) (phase timings, then
 End to end, arm M with CUDA graphs runs at ~64× realtime on the 29 s German clip.
 
 Before this change the CMake presets turned graphs on, but the plain CMake
-default and the Rust crate used by ZER0 did not. ggml's own default is OFF
+default and the Rust crate used by FreeSpeech did not. ggml's own default is OFF
 ("llama.cpp only"). The top-level default is set without `FORCE`, so
 `-DGGML_CUDA_GRAPHS=OFF` still wins.
 

@@ -2655,7 +2655,7 @@ TRANSCRIBE_API transcribe_status transcribe_vad_gate_get_tail(const struct trans
  * [-1, 1] and returns one; the output is one frame behind the input
  * (overlap-add synthesis), so a stream ends with transcribe_denoise_flush.
  *
- * Around the network, per frame (ZER0's capture chain):
+ * Around the network, per frame (FreeSpeech's capture chain):
  *   - strength: wet/dry mix of the suppressed and the input frame, the dry
  *     side delayed one frame to stay aligned (0 = input untouched, late);
  *   - vad_threshold: RNNoise's own speech probability below which the frame

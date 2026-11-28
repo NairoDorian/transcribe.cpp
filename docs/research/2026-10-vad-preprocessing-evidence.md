@@ -1,6 +1,6 @@
 # VAD and preprocessing evidence review
 
-Research date: 2026-10-16. Scope: the local ZER0 and transcribe.cpp pair,
+Research date: 2026-10-16. Scope: the local FreeSpeech and transcribe.cpp pair,
 upstream implementations and public model metadata. No new speech-model
 quality benchmark was run. Distinguish code observations, deterministic framing
 probes, author-reported results and proposed acceptance thresholds below.
@@ -15,9 +15,9 @@ download metadata; it is not an oracle packet or proof of checkpoint parity.
 | Source | Inspected revision / package |
 | --- | --- |
 | RNNoise default branch `main` | `70f1d256acd4b34a572f999a05c87bf00b67730d` |
-| nnnoiseless actually used by ZER0 | 0.5.2, crate VCS `924a2dd143ccad7bce9e5bda061b60ca32911a67` |
+| nnnoiseless actually used by FreeSpeech | 0.5.2, crate VCS `924a2dd143ccad7bce9e5bda061b60ca32911a67` |
 | nnnoiseless current main, orientation only | `49fa1945e997f0fee4814a5038703fb40aaf756c` |
-| Rubato actually used by ZER0 | 5.0.1, VCS `eb9190855133fd40d54b17f8d17065ef98ab4db0` |
+| Rubato actually used by FreeSpeech | 5.0.1, VCS `eb9190855133fd40d54b17f8d17065ef98ab4db0` |
 | FireRedVAD code | `c30ec49e8cc69642b0ee65362eba11b9d11c6e54` |
 | FireRed model repository | `7990aaccc6b7aec1e527743bd30201f2c4a03b8c` |
 | Smart Turn code | `4786657e242dfe77dd138699ac564ee074a2a543` |
@@ -43,7 +43,7 @@ quantization contracts; size labels cannot establish numerical equivalence.
 These observations come from the working sources, not upstream performance
 claims. Recheck dirty-file hashes before reproducing them.
 
-| Policy | ZER0 Rust path | Embedded C++ Earshot path | Consequence |
+| Policy | FreeSpeech Rust path | Embedded C++ Earshot path | Consequence |
 | --- | --- | --- | --- |
 | Exit threshold | `max(entry - 0.15, 0.01)` | `max(entry * 0.70, 0.05)` | Both give 0.35 at entry 0.5, hiding disagreement; at 0.8 they give 0.65 vs 0.56 |
 | Hangover rounding | Ceiling to 16 ms frames | `max(1, ms / 16)` floor | 450 ms becomes 464 vs 448 ms; 1650 becomes 1664 vs 1648 ms, before transition-state details |
@@ -97,12 +97,12 @@ tail bursts instead of blindly truncating the first `input * ratio` samples.
 Reproduce from the VAD engine worktree:
 
 ```powershell
-uv run scripts/vad/probe_zer0_frontend.py --zer0-root C:/Users/Z/Downloads/PROJECTS/Handy_V2
+uv run scripts/vad/probe_freespeech_frontend.py --freespeech-root C:/Users/Z/Downloads/PROJECTS/Handy_V2
 ```
 
 The utility uses cached Cargo dependencies offline and writes its CSV, build
-log, crate lock and source hashes to ignored `build/zer0-frontend-probe/`.
-It does not build ZER0, record a microphone, download weights or alter either
+log, crate lock and source hashes to ignored `build/freespeech-frontend-probe/`.
+It does not build FreeSpeech, record a microphone, download weights or alter either
 audio implementation. Changing the paired source intentionally changes the
 probe input; retain provenance when comparing results.
 
@@ -160,7 +160,7 @@ integration design, not a claim that Pipecat already implements this contract.
 ## 6. RNNoise: preserve the right baseline
 
 The installed Rust API expects float samples scaled like signed 16-bit PCM,
-not normalized floats. ZER0 already scales them. A migration must not scale
+not normalized floats. FreeSpeech already scales them. A migration must not scale
 twice or omit scaling. Probe strength 0/0.5/1, probability gate off/on, impulses,
 tail speech, reset and both sides of live toggles.
 
@@ -184,7 +184,7 @@ before relying on the probability as the primary activity signal.
 
 ## 7. Buffers, queues and live transitions
 
-ZER0's StreamRouter uses unbounded channels and allocates a PCM Vec per active
+FreeSpeech's StreamRouter uses unbounded channels and allocates a PCM Vec per active
 model; workers coalesce queued frames into another growing Vec. At full-rate
 16 ms delivery, 9 models imply up to 562.5 PCM allocations/s and 576,000 PCM
 bytes/s of fan-out. A stalled 60 s backlog can retain about 34.56 MB of PCM,

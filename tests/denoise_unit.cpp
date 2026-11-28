@@ -1,5 +1,5 @@
 // Noise suppression (transcribe_denoise_*) through the public C API: the
-// wrapper around RNNoise that replaces ZER0's denoise_frame (wet/dry mix with
+// wrapper around RNNoise that replaces FreeSpeech's denoise_frame (wet/dry mix with
 // a delayed dry side, probability gate, scaling, clamping).
 #include "transcribe-rnnoise.h"
 #include "transcribe.h"
@@ -126,7 +126,7 @@ void test_full_strength_is_the_network() {
     transcribe_denoise_free(d);
 }
 
-// Strength 0: the input, one frame late (ZER0's
+// Strength 0: the input, one frame late (FreeSpeech's
 // strength_zero_passes_the_input_through_one_frame_late).
 void test_strength_zero_is_delayed_input() {
     const auto           sig = make_signal(10);

@@ -770,7 +770,7 @@ transcribe_status r2t2_stream_begin(transcribe_session *             ctx,
     // on, 1880 and 2000 ms chunks produced ticks with zero generated tokens
     // and an empty transcript; with every sample fed, every tick produced
     // text and the transcript was complete at every chunk size. The caller
-    // decides what silence to feed (the ZER0 app runs its own VAD first).
+    // decides what silence to feed (the FreeSpeech app runs its own VAD first).
     cc->stream_activity_gate_allowed = false;
 
     log_msg(TRANSCRIBE_LOG_LEVEL_DEBUG, "r2t2 stream: begin chunk_size_ms=%u (%lld samples) language=%s",

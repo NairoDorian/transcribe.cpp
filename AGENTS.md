@@ -4,12 +4,12 @@ Read `CONTRIBUTING.md` for contribution policy, review gates, and coding
 style. This file is only the local command/automation convention sheet for
 coding agents.
 
-## Paired development with ZER0
+## Paired development with FreeSpeech
 
-This engine fork and the local ZER0 app (`Handy_V2`) are complementary projects.
+This engine fork and the local FreeSpeech app (`Handy_V2`) are complementary projects.
 Before changing audio preprocessing, VAD, streaming defaults, model capabilities,
 bindings, or a behavior consumed by the app, read
-[`docs/zer0-engine-integration.md`](docs/zer0-engine-integration.md), locate the
+[`docs/freespeech-engine-integration.md`](docs/freespeech-engine-integration.md), locate the
 peer checkout/worktree, and read its `AGENTS.md` and
 `docs/TRANSCRIBE_CPP_INTEGRATION.md`. Inspect the real Rust call sites as well as
 the C++ implementation; a defaulted option can enable behavior implicitly.

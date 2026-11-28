@@ -1074,7 +1074,7 @@ static transcribe_status resolve_language_block_mask(const ParakeetModel *      
 // where the CPU decoder was most of a run — and the head has a predictor
 // (TDT / RNN-T). An integrated GPU (ggml reports GGML_BACKEND_DEVICE_TYPE_IGPU)
 // keeps the CPU decoder: its small per-step launches lose to the host loop
-// (Intel Iris Xe on Vulkan, measured by ZER0 on 2026-11-18: Nemotron batch
+// (Intel Iris Xe on Vulkan, measured by FreeSpeech on 2026-11-18: Nemotron batch
 // 500 -> 540 ms, Parakeet Redux 264 -> 286 ms).
 // TRANSCRIBE_PARAKEET_DEVICE_DECODER=0 keeps every decode on the CPU; =1 also
 // allows integrated GPUs and the other GPU backends (Metal, SYCL, ...).

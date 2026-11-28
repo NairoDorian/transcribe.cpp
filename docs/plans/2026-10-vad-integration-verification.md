@@ -1,7 +1,7 @@
 # VAD integration verification log
 
 Date: 2026-10-16. This records local integration checks, not model publication
-acceptance or an end-to-end ZER0 performance improvement.
+acceptance or an end-to-end FreeSpeech performance improvement.
 
 ## Branch and scope
 
@@ -13,7 +13,7 @@ acceptance or an end-to-end ZER0 performance improvement.
 - Latest inspected upstream main is `b61b7f93`. Later unrelated upstream
   features are outside this VAD integration.
 - Main and benchmark working trees were not edited. Their pre-existing changes
-  remain separate. ZER0's existing `Handy_Multi_STT` working tree received only
+  remain separate. FreeSpeech's existing `Handy_Multi_STT` working tree received only
   the paired-development instructions, integration note and historical-plan
   corrections; its existing application changes and dependency pins were kept.
 
@@ -75,16 +75,16 @@ must continue to use `uv run`.
 
 The full CTest matrix, GPU builds, dynamic-plugin runtime, every custom model
 combination, real Silero checkpoint numerics/WER, Swift/TypeScript runtime
-tests and a ZER0 build against this native integration were not exercised.
+tests and a FreeSpeech build against this native integration were not exercised.
 Do not infer those results from fixture or ABI checks.
 
-No ZER0 audio behavior was changed: duplicate Rust/engine VAD ownership remains
+No FreeSpeech audio behavior was changed: duplicate Rust/engine VAD ownership remains
 to be fixed, and RNNoise remains app-side. FireRed, Smart Turn, engine pre-roll,
 speech-clock parity and the optional engine preprocessing frontend remain
 planned. No latency, battery, clipping or hallucination improvement is claimed.
 
 Continue from the [revised implementation plan](2026-10-three-tier-super-vad-and-firered-architecture-plan.md)
-and [paired-project contract](../zer0-engine-integration.md). Inspect current
+and [paired-project contract](../freespeech-engine-integration.md). Inspect current
 Git state and both local projects before continuing; this is a dated snapshot.
 
 ## Revision 8 research/probe follow-up, 2026-10-16
@@ -97,11 +97,11 @@ stale semantic-result handling and concrete work-package gates. Added the
 [VoxLock review/implementation plan](2026-10-voxlock-voice-isolation-plan.md).
 Updated both paired-project notes.
 
-Executed the saved `scripts/vad/probe_zer0_frontend.py` against snapshots of
-ZER0's actual resampler/denoiser modules with cached dependencies offline.
+Executed the saved `scripts/vad/probe_freespeech_frontend.py` against snapshots of
+FreeSpeech's actual resampler/denoiser modules with cached dependencies offline.
 The saved utility reproduced all six framing/impulse rows in the evidence
 review. Scratch CSV, build log, Cargo.lock and source-hash provenance are in
-`build/zer0-frontend-probe/`. Rust template formatting and Python syntax/help
+`build/freespeech-frontend-probe/`. Rust template formatting and Python syntax/help
 checks passed. Checked new/changed Markdown links/fences, source-lock JSON and
 Git whitespace; these checks do not validate audio-model quality.
 
@@ -149,7 +149,7 @@ Checks on the merged `main` (Windows, MSVC 14.52, CPU, full model set): full
 build including tests, CTest 66/66 (incl. `silero_vad_smoke`,
 `vad_segments_unit`, `weights_mmap_smoke`), Rust lib/no_model/vad/serde
 28/28, ABI generators + Swift pin, teardown lint, clang-format diff gate.
-Still not exercised, as before: real Silero checkpoint WER, GPU VAD, ZER0
+Still not exercised, as before: real Silero checkpoint WER, GPU VAD, FreeSpeech
 running against the native VAD.
 
 What to do next lives in

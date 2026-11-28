@@ -15,8 +15,8 @@ latest whole-fork audit is [audit-2026-11-25.md](audit-2026-11-25.md)
 | Upstream base | 0.4.2, merged through `a0729fa5` (2026-11-25) |
 | ggml | master `d9fe7bff` (v1.0.0 + one examples-only commit) + upstream patches `00xx` + fork patches `01xx` ([patches/ggml](../../patches/ggml)) |
 | Divergence | 122 fork commits and 35 merges (16 of them from upstream); the public C ABI is additive only (`struct_size`-versioned fields, new entry points) |
-| Consumers | ZER0 (`Handy_V2`, desktop Multi-STT on CUDA, tracks `main`), FreeSpeech (Android arm64, Vulkan, pinned revision) |
-| Contract with ZER0 | [../zer0-engine-integration.md](../zer0-engine-integration.md) |
+| Consumers | FreeSpeech (`Handy_V2`, desktop Multi-STT on CUDA, tracks `main`), FreeSpeech (Android arm64, Vulkan, pinned revision) |
+| Contract with FreeSpeech | [../freespeech-engine-integration.md](../freespeech-engine-integration.md) |
 | Roadmap | [../plans/2026-11-fork-master-plan.md](../plans/2026-11-fork-master-plan.md) |
 
 ## Fork vs upstream at a glance
@@ -82,17 +82,17 @@ working. Rust wrappers live in `bindings/rust/transcribe-cpp/src/`
   (AVX-512 is designed to match but untested here).
   `transcribe_vad_*` scores frame by frame, and `transcribe_vad_score_frames`
   scores whole clips in batch.
-- **Speech gate** `transcribe_vad_gate_*`: ZER0's capture VAD, natively. It
+- **Speech gate** `transcribe_vad_gate_*`: FreeSpeech's capture VAD, natively. It
   adds hysteresis, onset debounce, a pre-roll ring that never releases a frame
   twice, a hangover, a speech clock and a tail report.
 - **Noise suppression** `transcribe_denoise_*`: classic RNNoise (the
-  nnnoiseless 0.5.2 algorithm), about 1.4x faster on x86-64. It adds ZER0's
+  nnnoiseless 0.5.2 algorithm), about 1.4x faster on x86-64. It adds FreeSpeech's
   wet/dry mix and speech-probability gate.
 - **Stream VAD** (see the table above): with `enable_vad` (the default) every
   stream update carries telemetry (`vad_speaking`, `vad_speech_ms`,
   `vad_last_score`, `audio_level_dbfs`), and
   `transcribe_stream_set_vad_threshold` retunes it mid-stream. With
-  `enable_vad = false` (how ZER0 opens its streams) the detector does not run
+  `enable_vad = false` (how FreeSpeech opens its streams) the detector does not run
   and the fields stay idle.
 
 Contracts: [../vad.md](../vad.md) and

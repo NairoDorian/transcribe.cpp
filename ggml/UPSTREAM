@@ -5,6 +5,8 @@ patches:
   patches/ggml/0002-backend-reg-filter.patch
   patches/ggml/0003-metal-mapped-buffer-null.patch
   patches/ggml/0004-cpu-x86-score-os-xsave-check.patch
+  patches/ggml/0005-vulkan-keep-physical-devices.patch
+  patches/ggml/0006-dev-props-device-uuid.patch
   patches/ggml/0101-export-cuda-pool-trim-and-graph-evict.patch
   patches/ggml/0102-tq1_g128-ternary.patch
   patches/ggml/0103-cuda-decode-kv-trim-and-mmvq-rows.patch

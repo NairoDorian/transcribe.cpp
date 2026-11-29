@@ -21,6 +21,7 @@ macro_rules! reexported {
 }
 
 reexported!(
+    AllowlistLetters,
     Backend,
     BackendMask,
     Capabilities,
@@ -46,6 +47,7 @@ reexported!(
     ParakeetBufferedStreamOptions,
     ParakeetStreamOptions,
     Pnc,
+    R2T2StreamOptions,
     Role,
     Roles,
     RunExtension,

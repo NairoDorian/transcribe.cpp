@@ -1332,7 +1332,7 @@ fn walk_mtimes(path: &Path, fp: &mut SourceFingerprint) {
             fp.files += 1;
             fp.bytes = fp.bytes.wrapping_add(meta.len());
             if let Ok(mtime) = meta.modified() {
-                if fp.max.map_or(true, |m| mtime > m) {
+                if fp.max.is_none_or(|m| mtime > m) {
                     fp.max = Some(mtime);
                 }
             }

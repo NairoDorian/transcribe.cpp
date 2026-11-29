@@ -1,7 +1,5 @@
-repo: https://github.com/ggml-org/ggml.git
-sha:  d9fe7bff3d2bf4d077e25c654486d02c321734aa
-version: 1.0.0
-date: 2026-11-16
+repo: git@github.com:ggml-org/ggml.git
+sha:  2ca32666e16586ff4e8008b8c92f2e534b8e4f51
 patches:
   patches/ggml/0001-fix-threadpool-oversubscription.patch
   patches/ggml/0002-backend-reg-filter.patch
@@ -12,11 +10,7 @@ patches:
   patches/ggml/0103-cuda-decode-kv-trim-and-mmvq-rows.patch
   patches/ggml/0104-cpu-barrier-yield-only-when-oversubscribed.patch
 
-The `version` and `date` lines are conveniences for humans reviewing a pin bump:
-they are read from the vendored ggml/CMakeLists.txt and the upstream commit
-date, so a bare SHA does not have to be decoded by hand.
-
 This directory is generated from the upstream ggml tree at the SHA above, minus
-the paths in the sync script's EXCLUDES, with the listed downstream patches
-applied in order. Do not edit it by hand. Run scripts/sync-ggml.sh <ref> from
-the repo root to reproduce or upgrade it; the script rewrites this file.
+.github/, with the listed downstream patches applied in order. Do not edit it by
+hand. Run scripts/sync-ggml.sh <ref> from the repo root to reproduce or upgrade
+it; the script rewrites this file.

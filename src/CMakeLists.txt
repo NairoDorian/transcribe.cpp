@@ -7,6 +7,9 @@
 #
 # Backend libraries (Metal, Vulkan, ...) are compiled into ggml by the
 # top-level CMake via GGML_METAL / GGML_VULKAN. This target discovers
+# them at runtime via the ggml device registry; no per-backend compile
+# defs are needed on libtranscribe itself.
+#
 # TRANSCRIBE_SHARED_EMBED: build libtranscribe as SHARED while ggml stays
 # STATIC, so ggml's .o (incl. CUDA/Vulkan backends) are embedded into the
 # single libtranscribe.so/.dll at link time. Otherwise follow BUILD_SHARED_LIBS.
@@ -118,6 +121,8 @@ set(_all_families
     medasr
     ecapa_tdnn
     silero_vad
+    smart_turn
+    sava
 )
 
 if(TRANSCRIBE_MODEL_SET STREQUAL "minimal-multilingual")
@@ -164,6 +169,7 @@ set(TRANSCRIBE_SRCS
     transcribe-diarize.cpp
     transcribe-langid.cpp
     transcribe-vad.cpp
+    transcribe-turn.cpp
     transcribe-loader.cpp
     transcribe-arch.cpp
     transcribe-meta.cpp
@@ -288,6 +294,16 @@ set(_srcs_silero_vad
     arch/silero_vad/encoder.cpp
     arch/silero_vad/model.cpp
     arch/silero_vad/weights.cpp
+)
+
+set(_srcs_smart_turn
+    arch/smart_turn/model.cpp
+)
+
+set(_srcs_sava
+    arch/sava/graph.cpp
+    arch/sava/model.cpp
+    arch/sava/weights.cpp
 )
 
 set(_srcs_voxtral

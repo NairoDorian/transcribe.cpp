@@ -152,8 +152,8 @@
  * exactly and refuses to load a native provider that does not match.
  */
 #define TRANSCRIBE_VERSION_MAJOR 0
-#define TRANSCRIBE_VERSION_MINOR 4
-#define TRANSCRIBE_VERSION_PATCH 2
+#define TRANSCRIBE_VERSION_MINOR 5
+#define TRANSCRIBE_VERSION_PATCH 1
 
 #define TRANSCRIBE_VERSION_STRINGIZE_(x) #x
 #define TRANSCRIBE_VERSION_STRINGIZE(x)  TRANSCRIBE_VERSION_STRINGIZE_(x)
@@ -418,6 +418,11 @@ typedef enum {
     TRANSCRIBE_ABI_VAD_PARAMS             = 26,
     TRANSCRIBE_ABI_VAD_RESULT             = 27,
     TRANSCRIBE_ABI_VAD_SEGMENT            = 28,
+    /* include/transcribe/turn.h */
+    TRANSCRIBE_ABI_TURN_INFO              = 29,
+    TRANSCRIBE_ABI_TURN_SESSION_PARAMS    = 30,
+    TRANSCRIBE_ABI_TURN_PARAMS            = 31,
+    TRANSCRIBE_ABI_TURN_RESULT            = 32,
 } transcribe_abi_struct;
 
 /* sizeof / alignof of the selected public struct, or 0 for an unknown id.
@@ -1504,6 +1509,7 @@ typedef enum {
     TRANSCRIBE_ROLE_DIARIZE = 1u << 1,
     TRANSCRIBE_ROLE_LANGID  = 1u << 2,
     TRANSCRIBE_ROLE_VAD     = 1u << 3,
+    TRANSCRIBE_ROLE_TURN    = 1u << 4,
 } transcribe_role;
 
 /*

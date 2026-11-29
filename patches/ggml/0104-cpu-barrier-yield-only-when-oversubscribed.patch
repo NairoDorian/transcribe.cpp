@@ -1,8 +1,8 @@
 diff --git a/src/ggml-cpu/ggml-cpu.c b/src/ggml-cpu/ggml-cpu.c
-index a0fb0ad4..55224bdd 100644
+index edb900f2..a3619dd6 100644
 --- a/src/ggml-cpu/ggml-cpu.c
 +++ b/src/ggml-cpu/ggml-cpu.c
-@@ -515,6 +515,7 @@ struct ggml_threadpool {
+@@ -509,6 +509,7 @@ struct ggml_threadpool {
      int          n_threads;   // Number of threads in the pool
      int32_t      prio;        // Scheduling priority
      uint32_t     poll;        // Polling level (0 - no polling)
@@ -10,7 +10,7 @@ index a0fb0ad4..55224bdd 100644
  
      enum ggml_status ec;
  };
-@@ -579,6 +580,35 @@ static inline void ggml_thread_yield(void) {
+@@ -573,6 +574,35 @@ static inline void ggml_thread_yield(void) {
  // small enough to recover quickly when a worker is being starved.
  #define GGML_BARRIER_SPIN_BEFORE_YIELD 4096
  
@@ -46,7 +46,7 @@ index a0fb0ad4..55224bdd 100644
  //
  // NUMA support
  //
-@@ -638,9 +668,15 @@ void ggml_barrier(struct ggml_threadpool * tp) {
+@@ -632,9 +662,15 @@ void ggml_barrier(struct ggml_threadpool * tp) {
      }
  
      // wait for other threads
@@ -63,7 +63,7 @@ index a0fb0ad4..55224bdd 100644
              ggml_thread_cpu_relax();
          } else {
              // Bounded pause-spin elapsed without release: yield so a worker that
-@@ -3382,6 +3418,7 @@ static struct ggml_threadpool * ggml_threadpool_new_impl(
+@@ -3412,6 +3448,7 @@ static struct ggml_threadpool * ggml_threadpool_new_impl(
          threadpool->n_threads        = tpp->n_threads;
          threadpool->poll             = tpp->poll;
          threadpool->prio             = tpp->prio;

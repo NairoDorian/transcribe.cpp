@@ -13,6 +13,7 @@
 #include "transcribe-model.h"
 #include "transcribe-path.h"
 #include "transcribe-plugin.h"
+#include "transcribe-turn.h"
 
 #include <algorithm>
 #include <cstdlib>
@@ -159,6 +160,18 @@ extern const Arch arch;
 
 #ifdef TRANSCRIBE_ENABLE_ARCH_SILERO_VAD
 namespace silero_vad {
+extern const Arch arch;
+}
+#endif
+
+#ifdef TRANSCRIBE_ENABLE_ARCH_SMART_TURN
+namespace smart_turn {
+extern const Arch arch;
+}
+#endif
+
+#ifdef TRANSCRIBE_ENABLE_ARCH_SAVA
+namespace sava {
 extern const Arch arch;
 }
 #endif
@@ -373,68 +386,14 @@ const Arch * find_arch(const char * name, const char * model_hint_path) {
 
     // 1. Built-in static table
     static const Arch * const k_archs[] = {
-#ifdef TRANSCRIBE_ENABLE_ARCH_PARAKEET
-        &parakeet::arch,
-#endif
-#ifdef TRANSCRIBE_ENABLE_ARCH_COHERE
-        &cohere::arch,
-#endif
-#ifdef TRANSCRIBE_ENABLE_ARCH_CANARY
-        &canary::arch,
-#endif
-#ifdef TRANSCRIBE_ENABLE_ARCH_QWEN3_ASR
-        &qwen3_asr::arch,
-#endif
-#ifdef TRANSCRIBE_ENABLE_ARCH_VOXTRAL
-        &voxtral::arch,
-#endif
-#ifdef TRANSCRIBE_ENABLE_ARCH_VOXTRAL_REALTIME
-        &voxtral_realtime::arch,
-#endif
-#ifdef TRANSCRIBE_ENABLE_ARCH_CANARY_QWEN
-        &canary_qwen::arch,
-#endif
-#ifdef TRANSCRIBE_ENABLE_ARCH_WHISPER
-        &whisper::arch,
-#endif
-#ifdef TRANSCRIBE_ENABLE_ARCH_MOONSHINE
-        &moonshine::arch,
-#endif
-#ifdef TRANSCRIBE_ENABLE_ARCH_MOONSHINE_STREAMING
-        &moonshine_streaming::arch,
-#endif
-#ifdef TRANSCRIBE_ENABLE_ARCH_SENSEVOICE
-        &sensevoice::arch,
-#endif
-#ifdef TRANSCRIBE_ENABLE_ARCH_FUNASR_NANO
-        &funasr_nano::arch,
-#endif
-#ifdef TRANSCRIBE_ENABLE_ARCH_GIGAAM
-        &gigaam::arch,
-#endif
-#ifdef TRANSCRIBE_ENABLE_ARCH_GRANITE
-        &granite::arch,
-#endif
-#ifdef TRANSCRIBE_ENABLE_ARCH_GRANITE_NAR
-        &granite_nar::arch,
-#endif
-#ifdef TRANSCRIBE_ENABLE_ARCH_MEDASR
-        &medasr::arch,
-#endif
-#ifdef TRANSCRIBE_ENABLE_ARCH_MOSS
-        &moss::arch,
-#endif
-#ifdef TRANSCRIBE_ENABLE_ARCH_SORTFORMER
-        &sortformer::arch,
-#endif
-#ifdef TRANSCRIBE_ENABLE_ARCH_GRANITE5_CTC
-        &granite5_ctc::arch,
-#endif
-#ifdef TRANSCRIBE_ENABLE_ARCH_ECAPA_TDNN
-        &ecapa_tdnn::arch,
-#endif
 #ifdef TRANSCRIBE_ENABLE_ARCH_SILERO_VAD
         &silero_vad::arch,
+#endif
+#ifdef TRANSCRIBE_ENABLE_ARCH_SMART_TURN
+        &smart_turn::arch,
+#endif
+#ifdef TRANSCRIBE_ENABLE_ARCH_SAVA
+        &sava::arch,
 #endif
         nullptr,
     };
@@ -523,6 +482,38 @@ const Arch * find_arch(const char * name, const char * model_hint_path) {
     return nullptr;
 }
 
+namespace {
+
+// Why a TURN ops table does not fit the model it loaded, or nullptr. The
+// dispatcher calls score_clip for a clip model (frame_samples == 0) and
+// step / reset for a streaming one, unchecked.
+const char * turn_ops_mismatch(const TurnOps & ops, const transcribe_model * model) {
+    if (ops.info == nullptr || ops.new_session == nullptr) {
+        return "sets the TURN role with a turn ops table missing info / new_session";
+    }
+    const TurnModelInfo & info = ops.info(model);
+    if (info.frame_samples < 0 || info.max_audio_samples < 0 || info.speech_lookahead_frames < 0) {
+        return "reports negative turn sizes";
+    }
+    if (info.frame_samples == 0) {
+        if (ops.score_clip == nullptr) {
+            return "is a clip TURN model without score_clip";
+        }
+        return nullptr;
+    }
+    if (ops.step == nullptr || ops.reset == nullptr) {
+        return "is a streaming TURN model without step / reset";
+    }
+    // A streaming model has no context limit: run would crop the clip while
+    // a stream of the same audio is not cropped, and the two would disagree.
+    if (info.max_audio_samples > 0) {
+        return "is a streaming TURN model with max_audio_samples > 0";
+    }
+    return nullptr;
+}
+
+}  // namespace
+
 transcribe_status resolve_roles(transcribe_model * model) {
     if (model == nullptr || model->arch == nullptr) {
         return TRANSCRIBE_ERR_NOT_IMPLEMENTED;
@@ -533,12 +524,14 @@ transcribe_status resolve_roles(transcribe_model * model) {
     const bool   has_diarize = arch.diarize != nullptr;
     const bool   has_langid  = arch.langid != nullptr;
     const bool   has_vad     = arch.vad != nullptr;
+    const bool   has_turn    = arch.turn != nullptr;
 
     if (model->roles == 0 && has_asr) {
         model->roles = TRANSCRIBE_ROLE_ASR;
     }
 
-    const uint32_t known = TRANSCRIBE_ROLE_ASR | TRANSCRIBE_ROLE_DIARIZE | TRANSCRIBE_ROLE_LANGID | TRANSCRIBE_ROLE_VAD;
+    const uint32_t known = TRANSCRIBE_ROLE_ASR | TRANSCRIBE_ROLE_DIARIZE | TRANSCRIBE_ROLE_LANGID |
+                           TRANSCRIBE_ROLE_VAD | TRANSCRIBE_ROLE_TURN;
     const char *   why   = nullptr;
     if (model->roles == 0) {
         why = "serves no role";
@@ -552,6 +545,10 @@ transcribe_status resolve_roles(transcribe_model * model) {
         why = "sets the LANGID role without a langid ops table";
     } else if ((model->roles & TRANSCRIBE_ROLE_VAD) != 0 && !has_vad) {
         why = "sets the VAD role without a vad ops table";
+    } else if ((model->roles & TRANSCRIBE_ROLE_TURN) != 0 && !has_turn) {
+        why = "sets the TURN role without a turn ops table";
+    } else if ((model->roles & TRANSCRIBE_ROLE_TURN) != 0) {
+        why = turn_ops_mismatch(*arch.turn, model);
     }
     if (why != nullptr) {
         log_msg(TRANSCRIBE_LOG_LEVEL_ERROR, "transcribe_model_load_file: arch '%s' %s (roles 0x%x)", name, why,

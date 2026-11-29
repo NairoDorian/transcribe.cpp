@@ -29,16 +29,16 @@ namespace {
 
 namespace conf = transcribe::conformer;
 
-// Weight-matmul forcing F32 accumulation for F16 weights. On CUDA, an F16
-// weight takes the cuBLAS COMPUTE_16F path whose accumulator saturates at
-// ~6.5e4 — and medasr's scaled-residual stream (macaron [1.5,0.5] + conv
-// [2.0,1.0]) pushes activations to ~2e6 between blocks, so F16 accum
-// overflows to NaN and every transcript comes back empty. GGML_PREC_F32
-// matches CPU/Metal's always-F32 accumulate. No-op on CPU/Metal and on
-// non-F16 weights (BF16 already COMPUTE_32F; quantized routes through MMQ).
+// Weight-matmul forcing F32 accumulation for F16 and quantized weights.
+// On CUDA, an F16 weight takes the cuBLAS COMPUTE_16F path whose accumulator
+// saturates at ~6.5e4; on Vulkan, both F16 and quantized weights default to
+// FP16 accumulation (coopmat2 / fp16) — and medasr's scaled-residual stream
+// (macaron [1.5,0.5] + conv [2.0,1.0]) pushes activations to ~2e6 between
+// blocks, so F16 accum overflows to NaN / corrupted logits. GGML_PREC_F32
+// matches CPU/Metal's always-F32 accumulate. No-op on CPU/Metal and BF16/F32.
 ggml_tensor * mul_mat_f32acc(ggml_context * ctx, ggml_tensor * w, ggml_tensor * x) {
     ggml_tensor * y = ggml_mul_mat(ctx, w, x);
-    if (w->type == GGML_TYPE_F16) {
+    if (w->type != GGML_TYPE_F32 && w->type != GGML_TYPE_BF16) {
         ggml_prec_set_acc(y, GGML_PREC_F32);
     }
     return y;
@@ -158,7 +158,14 @@ ggml_tensor * build_subsampling(ggml_context *            ctx,
     if (dense1_w->type != GGML_TYPE_F32 && dense1_w->type != GGML_TYPE_F16) {
         dense1_w = ggml_cast(ctx, dense1_w, GGML_TYPE_F32);
     }
-    x = mul_mat_f32acc(ctx, dense1_w, x);
+    // Exact power-of-two rescaling (exponent-only shift, zero mantissa loss)
+    // keeps the subsampling activations well inside FP16 range so Vulkan
+    // NV_coopmat2's internal F32->F16 input conversion cannot saturate at 65504.
+    constexpr float kDense1Scale    = 1.0f / 256.0f;
+    constexpr float kDense1InvScale = 256.0f;
+    x                               = ggml_scale(ctx, x, kDense1Scale);
+    x                               = mul_mat_f32acc(ctx, dense1_w, x);
+    x                               = ggml_scale(ctx, x, kDense1InvScale);
     if (ss.dense1_b != nullptr) {
         x = ggml_add(ctx, x, ss.dense1_b);
     }
@@ -205,6 +212,7 @@ ggml_tensor * build_conv_module(ggml_context *           ctx,
     bp.conv_context_right = conv_kernel - 1 - bp.conv_context_left;  // 16
     bp.conv_norm_type     = conf::BlockParams::ConvNormType::BatchNorm;
     bp.conv_pad_mask      = conv_pad_mask;
+    bp.f32_acc            = true;
 
     return conf::conv_module(ctx, x, bv, bp);
 }

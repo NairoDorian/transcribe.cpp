@@ -461,7 +461,8 @@ ggml_tensor * conv_module(ggml_context * ctx, ggml_tensor * x, const BlockView &
                                     b.conv_pw1_w :
                                     ggml_reshape_2d(ctx, b.conv_pw1_w, d_model, 2 * d_model);
             x                 = ggml_mul_mat(ctx, pw1, x);  // [2*d_model, T, B]
-            if (b.conv_pw1_w->type == GGML_TYPE_F16) {
+            if (b.conv_pw1_w->type == GGML_TYPE_F16 ||
+                (params.f32_acc && b.conv_pw1_w->type != GGML_TYPE_F32 && b.conv_pw1_w->type != GGML_TYPE_BF16)) {
                 ggml_prec_set_acc(x, GGML_PREC_F32);
             }
             if (b.conv_pw1_b != nullptr) {
@@ -620,7 +621,8 @@ ggml_tensor * conv_module(ggml_context * ctx, ggml_tensor * x, const BlockView &
         ggml_tensor * pw2 =
             ggml_n_dims(b.conv_pw2_w) == 2 ? b.conv_pw2_w : ggml_reshape_2d(ctx, b.conv_pw2_w, d_model, d_model);
         x = ggml_mul_mat(ctx, pw2, x);
-        if (b.conv_pw2_w->type == GGML_TYPE_F16) {
+        if (b.conv_pw2_w->type == GGML_TYPE_F16 ||
+            (params.f32_acc && b.conv_pw2_w->type != GGML_TYPE_F32 && b.conv_pw2_w->type != GGML_TYPE_BF16)) {
             ggml_prec_set_acc(x, GGML_PREC_F32);
         }
         if (b.conv_pw2_b != nullptr) {

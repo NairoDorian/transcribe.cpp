@@ -34,6 +34,7 @@
 
 #include "r2t2-package.h"
 #include "r2t2-text.h"
+#include "transcribe-backend.h"
 #include "transcribe-debug.h"
 #include "transcribe-env.h"
 #include "transcribe-log.h"
@@ -170,8 +171,12 @@ transcribe_status encode_with_tag(const Tokenizer & tok, const std::string & tex
 // through a multi-byte character, and committing half a character would put a
 // replacement glyph in the transcript permanently (commitments are
 // append-only). Growing k drops whole tokens from the end until the remainder
-// decodes cleanly.
-std::string decode_rollback_prefix(const Tokenizer & tok, const std::vector<int32_t> & ids, int64_t rollback) {
+// decodes cleanly. When `out_end_index` is provided, receives the exact token
+// cut index `end_index` (0 when empty).
+std::string decode_rollback_prefix(const Tokenizer &            tok,
+                                   const std::vector<int32_t> & ids,
+                                   int64_t                      rollback,
+                                   size_t *                     out_end_index = nullptr) {
     int64_t k = rollback;
     while (true) {
         const int64_t end_index = std::max<int64_t>(0, static_cast<int64_t>(ids.size()) - k);
@@ -180,9 +185,15 @@ std::string decode_rollback_prefix(const Tokenizer & tok, const std::vector<int3
             prefix = r2t2::sanitize_utf8_lossy(tok.decode(ids.data(), static_cast<int>(end_index)));
         }
         if (prefix.find(r2t2::kReplacementChar) == std::string::npos) {
+            if (out_end_index != nullptr) {
+                *out_end_index = static_cast<size_t>(end_index);
+            }
             return prefix;
         }
         if (end_index == 0) {
+            if (out_end_index != nullptr) {
+                *out_end_index = 0;
+            }
             return {};
         }
         ++k;
@@ -377,15 +388,41 @@ transcribe_status decode_tick(QwenAsrSession * cc, QwenAsrModel * cm, bool final
     }
     fixed_text = r2t2::truncate_at_pipe(fixed_text);
 
-    // The next tick's speculation seed: the tokens held back just above, which
-    // are the ones the next tick's decode re-derives. Rebuilt from the token
-    // list the prefix was cut from, so it is the same window `k` describes and
-    // not a re-encoding that could split differently. Empty when nothing is
-    // held back (k == 0), which correctly disables drafting for a tick that
-    // committed its whole tail: there is then no window the next tick repeats.
-    const size_t tail_from = (k > 0 && static_cast<size_t>(k) < current_ids.size()) ?
-                                 current_ids.size() - static_cast<size_t>(k) :
-                                 current_ids.size();
+    if (!r2t2::contains_asr_text_tag(st.raw_decoded) && st.force_language.empty()) {
+        // Auto-detect and the model has not committed to a language yet:
+        // there is no transcript, so nothing to display and nothing to commit.
+        // chunk_id deliberately does NOT advance here (matching the reference),
+        // which keeps build_stream_prefix returning empty for the ticks that
+        // have not produced an envelope yet.
+        st.text.clear();
+        // No commit means no commit boundary, so do not seed the next pass at
+        // an unanchored boundary.
+        st.draft_tail.clear();
+        out->produced_text = false;
+        out->fixed_text.clear();
+        return TRANSCRIBE_OK;
+    }
+
+    // The next tick's speculation seed: the exact token suffix the NEXT tick
+    // (chunk_id + 1) will re-derive after build_stream_prefix() trims the
+    // committed continuation prefix from `current_ids`. Including initial ticks
+    // (chunk_id + 1 < k_unfixed_chunk_num), short envelopes ("language None<asr_text>"),
+    // and split multi-byte UTF-8 rollback rollouts avoids falling back to serial
+    // plain decoding during silence and utterance onsets.
+    size_t tail_from = 0;
+    if (st.chunk_id + 1 >= k_unfixed_chunk_num) {
+        const int64_t next_k =
+            (k_rollback_punctuation && r2t2::ends_with_rollback_punctuation(st.raw_decoded)) ? 0 : k_unfixed_token_num;
+        std::ignore = decode_rollback_prefix(cm->tok, current_ids, next_k, &tail_from);
+    }
+    if (tail_from == 0 && lang != nullptr && lang->probe() && st.force_language.empty() &&
+        current_ids.size() >= lang->probe_ids.size() &&
+        std::equal(lang->probe_ids.begin(), lang->probe_ids.end(), current_ids.begin())) {
+        // When build_stream_prefix() returns empty in auto-detect allowlist
+        // mode, the next tick seeds suffix_ids = lang->probe_ids, so the
+        // model starts generating right after probe_ids.
+        tail_from = lang->probe_ids.size();
+    }
 
     if (trace) {
         const auto join = [](const std::vector<int32_t> & v, size_t from) {
@@ -401,22 +438,6 @@ transcribe_status decode_tick(QwenAsrSession * cc, QwenAsrModel * cm, bool final
                 join(current_ids, tail_from).c_str());
     }
     st.draft_tail.assign(current_ids.begin() + static_cast<ptrdiff_t>(tail_from), current_ids.end());
-
-    if (!r2t2::contains_asr_text_tag(st.raw_decoded) && st.force_language.empty()) {
-        // Auto-detect and the model has not committed to a language yet:
-        // there is no transcript, so nothing to display and nothing to commit.
-        // chunk_id deliberately does NOT advance here (matching the reference),
-        // which keeps build_stream_prefix returning empty for the ticks that
-        // have not produced an envelope yet.
-        st.text.clear();
-        // No commit means no commit boundary, so the window above is not one
-        // the next tick repeats: drop the seed rather than aim the next pass at
-        // a boundary that did not move.
-        st.draft_tail.clear();
-        out->produced_text = false;
-        out->fixed_text.clear();
-        return TRANSCRIBE_OK;
-    }
 
     st.language = parsed.language;
     st.text     = r2t2::truncate_at_pipe(parsed.text);
@@ -672,6 +693,13 @@ namespace {
 // loader reported, which prepare_r2t2_metadata sets, rather than on the
 // filename or the tensor layout: the variant string is what the rest of the
 // runtime already uses to distinguish packages of one arch.
+// Release per-stream GPU scratch (KV cache, scheduler, compute_ctx) while
+// preserving step_arena and step_pipe so CUDA graphs stay warm across streams.
+void release_r2t2_stream_gpu(QwenAsrSession * cc) noexcept {
+    cc->kv_cache.free();
+    transcribe::release_compute_scratch(cc->sched, cc->compute_ctx);
+}
+
 bool is_r2t2_model(const QwenAsrModel * cm) {
     return cm != nullptr && cm->variant == k_r2t2_variant;
 }
@@ -821,6 +849,12 @@ transcribe_status r2t2_stream_finalize(transcribe_session * ctx, transcribe_stre
         return TRANSCRIBE_ERR_NOT_IMPLEMENTED;
     }
 
+    struct GpuReleaseGuard {
+        QwenAsrSession * cc;
+
+        ~GpuReleaseGuard() { release_r2t2_stream_gpu(cc); }
+    } gpu_guard{ cc };
+
     R2T2StreamState & st = cc->r2t2;
 
     // Flush the trailing partial chunk through one final decode. Skipping it
@@ -857,6 +891,16 @@ transcribe_status r2t2_stream_finalize(transcribe_session * ctx, transcribe_stre
             cc->stream_family_committed_bytes);
 
     fill_update(cc, update, /*changed=*/false, /*is_final=*/true);
+
+    // Free large per-stream host working buffers while keeping scalar cursors
+    // and published session results intact.
+    st.buffer.clear();
+    st.buffer.shrink_to_fit();
+    st.audio_accum.clear();
+    st.audio_accum.shrink_to_fit();
+    st.enc_cache.clear();
+    st.mel_stream.clear();
+    st.draft_tail.clear();
     return TRANSCRIBE_OK;
 }
 
@@ -864,15 +908,16 @@ void r2t2_stream_reset(transcribe_session * ctx) {
     if (ctx == nullptr) {
         return;
     }
-    auto * cc                         = static_cast<QwenAsrSession *>(ctx);
+    auto * cc = static_cast<QwenAsrSession *>(ctx);
     // Assignment, not a field-by-field clear: the state is plain data with no
     // GPU handles, and re-assigning a fresh instance cannot miss a field the
     // way a hand-written clear list can (the reason clear_result's own list is
     // documented field by field).
-    cc->r2t2                          = R2T2StreamState{};
-    // The KV cache and scheduler are session scratch shared with the offline
-    // path; run_decode_pass resizes and clears the cache per pass, so releasing
-    // them here would only cost the next stream a re-allocation.
+    cc->r2t2  = R2T2StreamState{};
+    // Release KV cache and scheduler scratch immediately on reset/cancel so
+    // abandoned streams do not leave gigabytes of VRAM pinned until the next
+    // stream_begin or session teardown. step_arena and step_pipe stay intact.
+    release_r2t2_stream_gpu(cc);
     cc->stream_family_committed_bytes = 0;
 }
 

@@ -1382,8 +1382,8 @@ transcribe_status run(transcribe_session *          session,
 
     // Output truncation is a hard status: the partial transcript is committed
     // and stays readable (like an aborted run), but we surface the truncation
-    // rather than reporting a clean OK.
-    cleanup_gpu();
+    // rather than reporting a clean OK. ScratchReleaseGuard frees sched and
+    // compute_ctx; keep warm kv_cache across normal runs (error paths free).
     return cc->truncation_status();
 }
 

@@ -291,12 +291,6 @@ struct BlockParams {
     // encoder's `out`), so they must be added explicitly. Required when
     // streaming_*_out is non-null.
     ggml_cgraph * streaming_graph = nullptr;
-
-    // Force GGML_PREC_F32 on conv_pw1_w/conv_pw2_w matmuls for non-F32/non-BF16
-    // weights (including quantized weights). Needed on Vulkan where quantized
-    // weights default to FP16 accumulation (coopmat2/fp16), which overflows on
-    // high-dynamic-range models such as MedASR.
-    bool f32_acc = false;
 };
 
 // Low-level helpers (exposed for family-specific hand-built blocks).

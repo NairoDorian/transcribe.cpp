@@ -2749,11 +2749,9 @@ transcribe_status whisper_run(transcribe_session *          session,
 
     commit_result();
 
-    // Free GPU buffers (KV cache + enc_out + scheduler galloc buffers) to
-    // prevent memory accumulation across repeated runs; see cleanup_gpu
-    // defined above.
-    cleanup_gpu();
-
+    // ScratchReleaseGuard in transcribe_run() releases sched and compute_ctx.
+    // Keep warm kv_cache / enc_out across repeated normal runs to avoid GPU
+    // allocator churn (notably on Vulkan); error paths still call cleanup_gpu.
     return TRANSCRIBE_OK;
 }
 
@@ -3707,7 +3705,6 @@ transcribe_status whisper_run_batch(transcribe_session *          session,
     for (int b = 0; b < n; ++b) {
         cc->batch_results.push_back(std::move(results[b]));
     }
-    cleanup_gpu();
     return TRANSCRIBE_OK;
 }
 

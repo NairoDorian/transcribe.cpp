@@ -29,16 +29,18 @@ namespace {
 
 namespace conf = transcribe::conformer;
 
-// Weight-matmul forcing F32 accumulation for F16 and quantized weights.
-// On CUDA, an F16 weight takes the cuBLAS COMPUTE_16F path whose accumulator
-// saturates at ~6.5e4; on Vulkan, both F16 and quantized weights default to
-// FP16 accumulation (coopmat2 / fp16) — and medasr's scaled-residual stream
-// (macaron [1.5,0.5] + conv [2.0,1.0]) pushes activations to ~2e6 between
-// blocks, so F16 accum overflows to NaN / corrupted logits. GGML_PREC_F32
-// matches CPU/Metal's always-F32 accumulate. No-op on CPU/Metal and BF16/F32.
+// Weight-matmul forcing F32 accumulation for F16 weights. On CUDA, an F16
+// weight takes the cuBLAS COMPUTE_16F path whose accumulator saturates at
+// ~6.5e4 — and medasr's scaled-residual stream (macaron [1.5,0.5] + conv
+// [2.0,1.0]) pushes activations to ~2e6 between blocks, so F16 accum
+// overflows to NaN and every transcript comes back empty. GGML_PREC_F32
+// matches CPU/Metal's always-F32 accumulate. No-op on CPU/Metal and on
+// non-F16 weights (BF16 already COMPUTE_32F; quantized routes through MMQ
+// on CUDA and coopmat2/fp16 on Vulkan, where only subsampling dense_1 sees
+// ~3e4 activations prior to LayerNorm).
 ggml_tensor * mul_mat_f32acc(ggml_context * ctx, ggml_tensor * w, ggml_tensor * x) {
     ggml_tensor * y = ggml_mul_mat(ctx, w, x);
-    if (w->type != GGML_TYPE_F32 && w->type != GGML_TYPE_BF16) {
+    if (w->type == GGML_TYPE_F16) {
         ggml_prec_set_acc(y, GGML_PREC_F32);
     }
     return y;
@@ -86,7 +88,8 @@ ggml_tensor * build_subsampling(ggml_context *            ctx,
                                 ggml_tensor *             mel_in,
                                 const MedAsrHParams &     hp,
                                 const conf::ConvPolicy & /*policy*/,
-                                EncoderDumps * dumps = nullptr) {
+                                bool           is_vulkan = false,
+                                EncoderDumps * dumps     = nullptr) {
     const int sub_k = hp.enc_sub_kernel;
 
     // mel_in ne=[n_mels, T_mel, 1, B]. Squeeze the singleton ne[2] so
@@ -161,11 +164,15 @@ ggml_tensor * build_subsampling(ggml_context *            ctx,
     // Exact power-of-two rescaling (exponent-only shift, zero mantissa loss)
     // keeps the subsampling activations well inside FP16 range so Vulkan
     // NV_coopmat2's internal F32->F16 input conversion cannot saturate at 65504.
-    constexpr float kDense1Scale    = 1.0f / 256.0f;
-    constexpr float kDense1InvScale = 256.0f;
-    x                               = ggml_scale(ctx, x, kDense1Scale);
-    x                               = mul_mat_f32acc(ctx, dense1_w, x);
-    x                               = ggml_scale(ctx, x, kDense1InvScale);
+    if (is_vulkan) {
+        constexpr float kDense1Scale    = 1.0f / 256.0f;
+        constexpr float kDense1InvScale = 256.0f;
+        x                               = ggml_scale(ctx, x, kDense1Scale);
+        x                               = mul_mat_f32acc(ctx, dense1_w, x);
+        x                               = ggml_scale(ctx, x, kDense1InvScale);
+    } else {
+        x = mul_mat_f32acc(ctx, dense1_w, x);
+    }
     if (ss.dense1_b != nullptr) {
         x = ggml_add(ctx, x, ss.dense1_b);
     }
@@ -212,7 +219,6 @@ ggml_tensor * build_conv_module(ggml_context *           ctx,
     bp.conv_context_right = conv_kernel - 1 - bp.conv_context_left;  // 16
     bp.conv_norm_type     = conf::BlockParams::ConvNormType::BatchNorm;
     bp.conv_pad_mask      = conv_pad_mask;
-    bp.f32_acc            = true;
 
     return conf::conv_module(ctx, x, bv, bp);
 }
@@ -443,7 +449,8 @@ EncoderBuild build_encoder_graph(ggml_context *        ctx,
     policy.causal_pre_encode       = false;
 
     // Build subsampling (passes dumps for stage-by-stage diagnostic).
-    ggml_tensor * x = build_subsampling(ctx, w.subsampling, eb.mel_in, hp, policy, &eb.dumps);
+    const bool    is_vulkan = backend_name != nullptr && std::strncmp(backend_name, "Vulkan", 6) == 0;
+    ggml_tensor * x         = build_subsampling(ctx, w.subsampling, eb.mel_in, hp, policy, is_vulkan, &eb.dumps);
     if (x == nullptr) {
         return eb;
     }

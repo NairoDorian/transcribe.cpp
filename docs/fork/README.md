@@ -48,7 +48,7 @@ An upstream caller that changes nothing sees these differences:
 | Greedy LLM steps (Granite, Qwen3-ASR, R2T2) on a GPU | launch, wait, read, repeat | pipelined: step i+1 launches while step i runs (same tokens) | `TRANSCRIBE_STEP_PIPELINE=0` |
 | Conformer attention on CUDA (Canary, Cohere, Sortformer, GigaAM) | flash kernel, which CUDA lacks for these shapes, so the op ran on the CPU | probed once per shape; the manual path stays on the GPU | `TRANSCRIBE_FORCE_FLASH=1` |
 | Parakeet-family encoder on a CPU primary | weights in the file layout | ggml's repacked GEMM (CPU_REPACK), about 1.7x faster; not bit-exact, so a word or a comma can differ from upstream | `TRANSCRIBE_NO_CPU_REPACK=1` |
-| GPU memory between runs (Parakeet, Granite, Whisper, SenseVoice, Canary, ...) | the scheduler (and KV caches) stay allocated and only grow | released after every run and streaming finalize; a transcript no longer depends on what the session ran before (upstream's Granite sizes its KV window from the longest earlier clip) | — |
+| GPU memory between runs (Parakeet, Granite, Whisper, Cohere, Qwen3-ASR, ...) | the scheduler stays allocated and KV caches only grow | scheduler and compute context are released after every offline run (`ScratchReleaseGuard`); Granite releases its KV cache per run (upstream's Granite sized its KV window from the longest earlier clip) and Qwen3-ASR trims KV caches larger than 2048 context, while steady-state Whisper/Cohere/Qwen3-ASR KV caches remain warm across normal calls to avoid Vulkan/CUDA reallocation churn | — |
 | `transcribe_version()` | `"0.4.2"` | `"0.4.2 <commit> <branch> <build-time> <backend>"` (the leading field is unchanged) | — |
 
 Every switch is listed in [../environment-variables.md](../environment-variables.md).

@@ -2082,19 +2082,16 @@ transcribe_status run(transcribe_session *          session,
     // memory accumulation across repeated calls. The session persists across
     // calls (e.g. Multi-STT extra models with multi_stt_keep_extra_models_loaded),
     // so releasing here lets CUDA's caching allocator reuse freed blocks on the
-    // next run() rather than growing the cache (GPU memory leak on Windows).
-    // run_decode_pass deliberately does not do this: the streaming path keeps
-    // the scheduler and KV cache alive across chunks. Note this runs on the
-    // error paths too, which is why it is a scope guard rather than a call
-    // before each return.
+    // Release oversized KV caches (> 2048 context) after long-clip runs so a
+    // Multi-STT session stays bounded in VRAM, while keeping normal dictation
+    // caches (<= 2048) warm across repeated calls (avoids Vulkan/CUDA KV
+    // reallocation churn). ScratchReleaseGuard releases sched & compute_ctx.
     struct GpuGuard {
         QwenAsrSession * cc;
 
         ~GpuGuard() {
-            cc->kv_cache.free();
-            if (cc->sched != nullptr) {
-                safe_sched_free(cc->sched);
-                cc->sched = nullptr;
+            if (cc->kv_cache.n_ctx > 2048) {
+                cc->kv_cache.free();
             }
         }
     } gpu_guard{ cc };

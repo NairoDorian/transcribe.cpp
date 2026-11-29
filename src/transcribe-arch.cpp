@@ -386,6 +386,66 @@ const Arch * find_arch(const char * name, const char * model_hint_path) {
 
     // 1. Built-in static table
     static const Arch * const k_archs[] = {
+#ifdef TRANSCRIBE_ENABLE_ARCH_PARAKEET
+        &parakeet::arch,
+#endif
+#ifdef TRANSCRIBE_ENABLE_ARCH_COHERE
+        &cohere::arch,
+#endif
+#ifdef TRANSCRIBE_ENABLE_ARCH_CANARY
+        &canary::arch,
+#endif
+#ifdef TRANSCRIBE_ENABLE_ARCH_QWEN3_ASR
+        &qwen3_asr::arch,
+#endif
+#ifdef TRANSCRIBE_ENABLE_ARCH_VOXTRAL
+        &voxtral::arch,
+#endif
+#ifdef TRANSCRIBE_ENABLE_ARCH_VOXTRAL_REALTIME
+        &voxtral_realtime::arch,
+#endif
+#ifdef TRANSCRIBE_ENABLE_ARCH_CANARY_QWEN
+        &canary_qwen::arch,
+#endif
+#ifdef TRANSCRIBE_ENABLE_ARCH_WHISPER
+        &whisper::arch,
+#endif
+#ifdef TRANSCRIBE_ENABLE_ARCH_MOONSHINE
+        &moonshine::arch,
+#endif
+#ifdef TRANSCRIBE_ENABLE_ARCH_MOONSHINE_STREAMING
+        &moonshine_streaming::arch,
+#endif
+#ifdef TRANSCRIBE_ENABLE_ARCH_SENSEVOICE
+        &sensevoice::arch,
+#endif
+#ifdef TRANSCRIBE_ENABLE_ARCH_FUNASR_NANO
+        &funasr_nano::arch,
+#endif
+#ifdef TRANSCRIBE_ENABLE_ARCH_GIGAAM
+        &gigaam::arch,
+#endif
+#ifdef TRANSCRIBE_ENABLE_ARCH_GRANITE
+        &granite::arch,
+#endif
+#ifdef TRANSCRIBE_ENABLE_ARCH_GRANITE_NAR
+        &granite_nar::arch,
+#endif
+#ifdef TRANSCRIBE_ENABLE_ARCH_MEDASR
+        &medasr::arch,
+#endif
+#ifdef TRANSCRIBE_ENABLE_ARCH_MOSS
+        &moss::arch,
+#endif
+#ifdef TRANSCRIBE_ENABLE_ARCH_SORTFORMER
+        &sortformer::arch,
+#endif
+#ifdef TRANSCRIBE_ENABLE_ARCH_GRANITE5_CTC
+        &granite5_ctc::arch,
+#endif
+#ifdef TRANSCRIBE_ENABLE_ARCH_ECAPA_TDNN
+        &ecapa_tdnn::arch,
+#endif
 #ifdef TRANSCRIBE_ENABLE_ARCH_SILERO_VAD
         &silero_vad::arch,
 #endif

@@ -50,6 +50,16 @@ int main() {
         CHECK(spans[0].keep_end_sample == spans[1].keep_start_sample);
         CHECK(spans[1].keep_end_sample == spans[2].keep_start_sample);
         CHECK(spans.back().keep_end_sample == total_samples);
+
+        // Edge case: hop_samples < total_samples < chunk_samples must produce
+        // a single chunk without an inverted [keep_start, keep_end) window.
+        const int64_t mid_samples = 460000;
+        auto          mid_spans   = plan_audio_chunks(mid_samples, spec);
+        CHECK(mid_spans.size() == 1);
+        CHECK(mid_spans[0].start_sample == 0);
+        CHECK(mid_spans[0].valid_samples == mid_samples);
+        CHECK(mid_spans[0].keep_start_sample == 0);
+        CHECK(mid_spans[0].keep_end_sample == mid_samples);
     }
 
     // -------------------------------------------------------------------------

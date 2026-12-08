@@ -21,13 +21,18 @@ namespace transcribe::flash {
 // otherwise. TRANSCRIBE_ENCODER_FLASH=0|1 then sets the encoder flag alone.
 void apply_env_overrides(bool & encoder_use_flash, bool & decoder_use_flash);
 
-// An attention input (Q, K or V) after its permute into the
+// A query attention input (Q) after its permute into the
 // [head_dim, T, heads(, B)] layout attention takes. ggml_flash_attn_ext reads
-// its inputs through their strides on every backend, so the permuted view goes
-// in as is and flash attention sees exactly the values a copy would hold; the
-// manual path's matmuls still get the contiguous copy they always had. On a
-// decode step (T = 1) the permute only moves a size-1 axis, so that copy was a
+// Q through its strides on every backend, so the permuted view goes in as is
+// and flash attention sees exactly the values a copy would hold; the manual
+// path's matmuls still get the contiguous copy they always had. On a decode
+// step (T = 1) the permute only moves a size-1 axis, so that copy was a
 // byte-for-byte duplicate of its source.
+//
+// Do NOT use this for permuted K or V views: Metal's kernel_flash_attn_ext_pad
+// copies `nb11` bytes per row when T is not a multiple of the tile width, which
+// reads out of bounds on a non-contiguous [head_dim, T, heads] view. Materialize
+// K and V with ggml_cont() when they are not already contiguous.
 inline ggml_tensor * attn_input(ggml_context * ctx, ggml_tensor * permuted, bool use_flash) {
     return use_flash ? permuted : ggml_cont(ctx, permuted);
 }

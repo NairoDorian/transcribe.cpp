@@ -129,6 +129,13 @@ transcribe_status validate_run_params_common(const transcribe_session * session,
         default:
             return TRANSCRIBE_ERR_INVALID_ARG;
     }
+    switch (enum_field_raw(&params->allowlist_letters)) {
+        case TRANSCRIBE_ALLOWLIST_LETTERS_DEFAULT:
+        case TRANSCRIBE_ALLOWLIST_LETTERS_ANY:
+            break;
+        default:
+            return TRANSCRIBE_ERR_INVALID_ARG;
+    }
     if (params->timestamps != TRANSCRIBE_TIMESTAMPS_AUTO) {
         const int req_rank = timestamp_rank(params->timestamps);
         const int max_rank = timestamp_rank(session->model->caps.max_timestamp_kind);
@@ -147,7 +154,8 @@ transcribe_status validate_run_params_common(const transcribe_session * session,
     // resolves the codes against what it can detect and rejects the ones it
     // cannot with UNSUPPORTED_LANGUAGE. A family without the feature must
     // not silently ignore a non-empty list.
-    if (params->language == nullptr && params->n_allowed_languages != 0) {
+    const bool lang_is_auto = params->language == nullptr || std::strcmp(params->language, "auto") == 0;
+    if (lang_is_auto && params->n_allowed_languages != 0) {
         if (params->n_allowed_languages < 0 || params->allowed_languages == nullptr) {
             return TRANSCRIBE_ERR_INVALID_ARG;
         }
@@ -1235,7 +1243,7 @@ static transcribe_status transcribe_stream_begin_impl(struct transcribe_session 
     // Language allowlist, same ownership rule (families re-read it per feed).
     session->stream_allowed_languages_owned.clear();
     session->stream_allowed_language_ptrs.clear();
-    if (run_params->language == nullptr) {
+    if (run_params->language == nullptr || std::strcmp(run_params->language, "auto") == 0) {
         for (int32_t i = 0; i < run_params->n_allowed_languages; ++i) {
             session->stream_allowed_languages_owned.emplace_back(run_params->allowed_languages[i]);
         }
@@ -1273,9 +1281,28 @@ static transcribe_status prepare_stream_update(struct transcribe_stream_update *
     }
     const uint64_t           caller_size = update->struct_size;
     transcribe_stream_update staged{};
-    staged.struct_size = caller_size;
+    staged.struct_size      = caller_size;
+    staged.audio_level_dbfs = -100.0f;
     copy_out_prefix(update, &staged, caller_size, sizeof(staged));
     return TRANSCRIBE_OK;
+}
+
+static void populate_stream_vad_telemetry(const transcribe_session * session, struct transcribe_stream_update * u) {
+    if (u == nullptr || session == nullptr) {
+        return;
+    }
+    if (has_field(u->struct_size, k_stream_update_vad_speaking_size)) {
+        u->vad_speaking = session->stream_vad.is_speaking();
+    }
+    if (has_field(u->struct_size, k_stream_update_vad_speech_ms_size)) {
+        u->vad_speech_ms = session->stream_vad.speech_ms();
+    }
+    if (has_field(u->struct_size, k_stream_update_vad_last_score_size)) {
+        u->vad_last_score = session->stream_vad.last_score();
+    }
+    if (has_field(u->struct_size, k_stream_update_audio_level_dbfs_size)) {
+        u->audio_level_dbfs = session->stream_vad.audio_level_dbfs();
+    }
 }
 
 // Families report the received / committed cursors on their own timeline
@@ -1351,23 +1378,6 @@ static transcribe_status transcribe_stream_feed_impl(struct transcribe_session *
         }
     }
 
-    auto populate_vad_telemetry = [&](struct transcribe_stream_update * u) {
-        if (u != nullptr) {
-            if (has_field(u->struct_size, k_stream_update_vad_speaking_size)) {
-                u->vad_speaking = session->stream_vad.is_speaking();
-            }
-            if (has_field(u->struct_size, k_stream_update_vad_speech_ms_size)) {
-                u->vad_speech_ms = session->stream_vad.speech_ms();
-            }
-            if (has_field(u->struct_size, k_stream_update_vad_last_score_size)) {
-                u->vad_last_score = session->stream_vad.last_score();
-            }
-            if (has_field(u->struct_size, k_stream_update_audio_level_dbfs_size)) {
-                u->audio_level_dbfs = session->stream_vad.audio_level_dbfs();
-            }
-        }
-    };
-
     // Fast-path: if native VAD is enabled, audio activity gate is not disabled,
     // the family has nothing buffered (committed == input — a family that
     // streams must keep these two cursors, see sync_session_cursors in
@@ -1406,14 +1416,15 @@ static transcribe_status transcribe_stream_feed_impl(struct transcribe_session *
             session->stream_skips.push_back({ at_us, slice_us });
         }
         if (update != nullptr) {
-            const int64_t real_ms      = (at_us + session->stream_skipped_before_us(at_us)) / 1000LL;
-            update->result_changed     = false;
-            update->revision           = session->stream_revision;
-            update->input_received_ms  = real_ms;
-            update->audio_committed_ms = real_ms;
-            update->buffered_ms        = 0;
-            update->is_final           = false;
-            populate_vad_telemetry(update);
+            const int64_t real_ms     = (at_us + session->stream_skipped_before_us(at_us)) / 1000LL;
+            update->result_changed    = false;
+            update->revision          = session->stream_revision;
+            update->input_received_ms = real_ms;
+            update->audio_committed_ms =
+                (session->stream_commit_policy == TRANSCRIBE_STREAM_COMMIT_ON_FINALIZE) ? 0 : real_ms;
+            update->buffered_ms = 0;
+            update->is_final    = false;
+            populate_stream_vad_telemetry(session, update);
         }
         return TRANSCRIBE_OK;
     }
@@ -1427,7 +1438,7 @@ static transcribe_status transcribe_stream_feed_impl(struct transcribe_session *
     if (st != TRANSCRIBE_OK) {
         session->stream_state       = TRANSCRIBE_STREAM_FAILED;
         session->stream_last_status = st;
-        populate_vad_telemetry(update);
+        populate_stream_vad_telemetry(session, update);
         return st;
     }
     map_stream_update_times(session, update);
@@ -1441,7 +1452,7 @@ static transcribe_status transcribe_stream_feed_impl(struct transcribe_session *
     if (update != nullptr && session->stream_commit_policy == TRANSCRIBE_STREAM_COMMIT_ON_FINALIZE) {
         update->audio_committed_ms = 0;
     }
-    populate_vad_telemetry(update);
+    populate_stream_vad_telemetry(session, update);
     return st;
 }
 
@@ -1476,11 +1487,13 @@ static transcribe_status transcribe_stream_finalize_impl(struct transcribe_sessi
     if (st != TRANSCRIBE_OK) {
         session->stream_state       = TRANSCRIBE_STREAM_FAILED;
         session->stream_last_status = st;
+        populate_stream_vad_telemetry(session, update);
         return st;
     }
     map_stream_update_times(session, update);
     const StreamTextDelta text_delta = apply_stream_text_policy(session, /*is_finalize=*/true);
     publish_observable_delta(session, update, prev_revision, prev_full_text, prev_has_result, text_delta);
+    populate_stream_vad_telemetry(session, update);
     session->stream_state = TRANSCRIBE_STREAM_FINISHED;
     return TRANSCRIBE_OK;
 }
@@ -1504,10 +1517,12 @@ static void transcribe_stream_reset_impl(struct transcribe_session * session) {
         }
     }
     session->clear_result();
-    session->stream_state = TRANSCRIBE_STREAM_IDLE;
+    session->stream_vad.reset();
+    session->stream_vad_partial_n = 0;
+    session->stream_state         = TRANSCRIBE_STREAM_IDLE;
     // was_aborted is per-stream; reset re-arms it the same way begin
     // does so a caller that resets after an abort starts clean.
-    session->was_aborted  = false;
+    session->was_aborted          = false;
     if (hook_error) {
         std::rethrow_exception(hook_error);
     }

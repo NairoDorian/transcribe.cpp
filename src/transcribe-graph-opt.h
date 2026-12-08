@@ -39,6 +39,7 @@ inline graph_optimization_report optimize_inference_graph(ggml_cgraph * graph, b
     std::unordered_map<ggml_tensor *, std::vector<ggml_tensor *>> users;
     for (auto * node : nodes) {
         if (node->view_src != nullptr) {
+            view_storage.insert(node);
             view_storage.insert(node->view_src);
             for (auto * src : node->src) {
                 if (src != nullptr) {

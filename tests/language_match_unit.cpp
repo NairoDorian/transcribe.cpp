@@ -187,6 +187,13 @@ void test_alphabet_unknown_language() {
     CHECK(!usable);
     std::ignore = alpha({ "pt-BR" }, usable);  // regions write like the language
     CHECK(usable);
+
+    // U+FEFF (BOM / ZWNBSP) must not be misclassified as Arabic script.
+    const AlphabetFilter en = alpha({ "en" }, usable);
+    CHECK(usable);
+    CHECK(
+        en.allows("\xEF\xBB\xBF"
+                  "hello"));
 }
 
 }  // namespace

@@ -105,15 +105,32 @@ ggml_backend_buffer_t alloc_cpu_repack_weights(const BackendPlan & plan,
         return nullptr;
     }
 
+    // Probe ggml's CPU_REPACK init_tensor on stack copies first so we size the
+    // allocation strictly to tensors that actually have a repacked kernel on
+    // this CPU ISA. Without this probe, mixed-quant models (e.g. Q4_K_M with
+    // Q6_K/F16 layers) permanently strand dead space for rejected tensors inside
+    // cpu_repack_buffer, and un-repacked models (F32/F16/Q8_0) suffer a large
+    // transient allocation spike before freeing it.
+    ggml_backend_buffer_t probe_buf = ggml_backend_buft_alloc_buffer(repack, 64);
+    if (probe_buf == nullptr) {
+        return nullptr;
+    }
     std::vector<ggml_tensor *> cand;
     const size_t               align = ggml_backend_buft_get_alignment(repack);
     size_t                     total = 0;
     for (ggml_tensor * t = ggml_get_first_tensor(ctx_meta); t != nullptr; t = ggml_get_next_tensor(ctx_meta, t)) {
         if (t->data == nullptr && t->view_src == nullptr && ggml_n_dims(t) == 2 && eligible(t)) {
-            cand.push_back(t);
-            total += GGML_PAD(ggml_backend_buft_get_alloc_size(repack, t), align);
+            ggml_tensor probe = *t;
+            probe.data        = nullptr;
+            probe.buffer      = nullptr;
+            probe.extra       = nullptr;
+            if (ggml_backend_buffer_init_tensor(probe_buf, &probe) == GGML_STATUS_SUCCESS && probe.extra != nullptr) {
+                cand.push_back(t);
+                total += GGML_PAD(ggml_backend_buft_get_alloc_size(repack, t), align);
+            }
         }
     }
+    safe_buffer_free(probe_buf);
     if (cand.empty()) {
         return nullptr;
     }

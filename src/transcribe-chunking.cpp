@@ -39,13 +39,17 @@ std::vector<AudioChunkSpan> plan_audio_chunks(int64_t input_samples, const Audio
             span.keep_start_sample = start + overlap / 2;
         }
 
-        if (start + hop >= input_samples) {
+        const bool is_last = (start + spec.chunk_samples >= input_samples);
+        if (is_last) {
             span.keep_end_sample = input_samples;
         } else {
-            span.keep_end_sample = start + hop + overlap / 2;
+            span.keep_end_sample = std::min<int64_t>(input_samples, start + hop + overlap / 2);
         }
 
         spans.push_back(span);
+        if (is_last) {
+            break;
+        }
         index++;
         start += hop;
     }

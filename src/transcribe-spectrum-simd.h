@@ -17,7 +17,7 @@
 #include <cmath>
 #include <cstddef>
 
-#if defined(__AVX2__)
+#if defined(__AVX2__) && (defined(__FMA__) || defined(_MSC_VER))
 #    include <immintrin.h>
 #endif
 
@@ -35,7 +35,7 @@ inline void compute_power_spectrum_f32(const float * raw_complex,
                                        size_t        n_complex,
                                        float         scale = 1.0f) noexcept {
     size_t i = 0;
-#if defined(__AVX2__)
+#if defined(__AVX2__) && (defined(__FMA__) || defined(_MSC_VER))
     auto reorderLanes = [](__m256 v) noexcept -> __m256 {
         return _mm256_castpd_ps(_mm256_permute4x64_pd(_mm256_castps_pd(v), _MM_SHUFFLE(3, 1, 2, 0)));
     };
@@ -104,7 +104,7 @@ inline void compute_magnitude_spectrum_f32(const float * raw_complex,
                                            size_t        n_complex,
                                            float         scale = 1.0f) noexcept {
     size_t i = 0;
-#if defined(__AVX2__)
+#if defined(__AVX2__) && (defined(__FMA__) || defined(_MSC_VER))
     auto reorderLanes = [](__m256 v) noexcept -> __m256 {
         return _mm256_castpd_ps(_mm256_permute4x64_pd(_mm256_castps_pd(v), _MM_SHUFFLE(3, 1, 2, 0)));
     };
@@ -187,7 +187,7 @@ inline void compute_power_spectrum_f64_to_f32(const double * raw_complex,
                                               size_t         n_complex,
                                               float          scale = 1.0f) noexcept {
     size_t i = 0;
-#if defined(__AVX2__)
+#if defined(__AVX2__) && (defined(__FMA__) || defined(_MSC_VER))
     const __m256d vscale_d  = _mm256_set1_pd(static_cast<double>(scale));
     const bool    has_scale = (scale != 1.0f);
     for (; i + 3 < n_complex; i += 4) {

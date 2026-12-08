@@ -2133,6 +2133,73 @@ void test_begin_transcript_style() {
     transcribe_stream_reset(&session);
 }
 
+// Finalize must carry forward the stream's VAD telemetry (instead of zeroing
+// vad_speech_ms / leaving audio_level_dbfs at 0.0 dBFS), and the silence
+// fast-path must keep audio_committed_ms at 0 under COMMIT_ON_FINALIZE.
+void test_finalize_vad_telemetry_and_on_finalize_silence() {
+    transcribe_model model;
+    model.arch                    = &gate_arch();
+    model.caps.supports_streaming = true;
+    model.caps.max_timestamp_kind = TRANSCRIBE_TIMESTAMPS_NONE;
+
+    transcribe_session session;
+    session.model = &model;
+
+    transcribe_stream_params sp;
+    transcribe_stream_params_init(&sp);
+    sp.enable_vad    = true;
+    sp.commit_policy = TRANSCRIBE_STREAM_COMMIT_ON_FINALIZE;
+    CHECK(transcribe_stream_begin(&session, nullptr, &sp) == TRANSCRIBE_OK);
+
+    // Leading silence hits the silence fast-path; under COMMIT_ON_FINALIZE
+    // audio_committed_ms must remain 0 until finalize.
+    float                    silence[256] = {};
+    transcribe_stream_update upd;
+    transcribe_stream_update_init(&upd);
+    CHECK(transcribe_stream_feed(&session, silence, 256, &upd) == TRANSCRIBE_OK);
+    CHECK(upd.input_received_ms == 16);
+    CHECK(upd.audio_committed_ms == 0);
+    CHECK(upd.audio_level_dbfs <= -100.0f);
+
+    // Feed a speech-like burst so VAD telemetry becomes non-trivial, then finalize.
+    float burst[256];
+    for (int i = 0; i < 256; ++i) {
+        burst[i] = 0.4f * std::sin(2.0f * 3.14159265f * 300.0f * static_cast<float>(i) / 16000.0f);
+    }
+    uint64_t last_vad_speech_ms    = 0;
+    float    last_vad_score        = 0.0f;
+    float    last_audio_level_dbfs = -100.0f;
+    for (int k = 0; k < 20; ++k) {
+        transcribe_stream_update_init(&upd);
+        CHECK(transcribe_stream_feed(&session, burst, 256, &upd) == TRANSCRIBE_OK);
+        last_vad_speech_ms    = upd.vad_speech_ms;
+        last_vad_score        = upd.vad_last_score;
+        last_audio_level_dbfs = upd.audio_level_dbfs;
+    }
+    CHECK(last_audio_level_dbfs > -50.0f && last_audio_level_dbfs < 0.0f);
+
+    transcribe_stream_update fin;
+    transcribe_stream_update_init(&fin);
+    CHECK(transcribe_stream_finalize(&session, &fin) == TRANSCRIBE_OK);
+    CHECK(fin.is_final);
+    CHECK(fin.audio_level_dbfs == last_audio_level_dbfs);
+    CHECK(fin.vad_speech_ms == last_vad_speech_ms);
+    CHECK(fin.vad_last_score == last_vad_score);
+
+    // Reset must clear stream_vad state so a subsequent VAD-disabled stream
+    // reports the silence floor (-100 dBFS), never stale telemetry or 0.0 dBFS.
+    transcribe_stream_reset(&session);
+    sp.enable_vad = false;
+    CHECK(transcribe_stream_begin(&session, nullptr, &sp) == TRANSCRIBE_OK);
+    transcribe_stream_update fin_novad;
+    transcribe_stream_update_init(&fin_novad);
+    CHECK(transcribe_stream_finalize(&session, &fin_novad) == TRANSCRIBE_OK);
+    CHECK(fin_novad.audio_level_dbfs == -100.0f);
+    CHECK(fin_novad.vad_speech_ms == 0);
+    CHECK(fin_novad.vad_last_score == 0.0f);
+    transcribe_stream_reset(&session);
+}
+
 int main() {
     test_accessors_on_null_ctx();
     test_begin_prompting();
@@ -2182,5 +2249,6 @@ int main() {
     test_activity_gate_keeps_short_onset_in_long_slice();
     test_stream_vad_carries_partial_frames_across_feeds();
     test_activity_gate_keeps_caller_timeline();
+    test_finalize_vad_telemetry_and_on_finalize_silence();
     return g_failures == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
 }

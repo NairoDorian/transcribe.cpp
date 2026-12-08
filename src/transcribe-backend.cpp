@@ -395,6 +395,20 @@ void safe_sched_free(ggml_backend_sched_t sched) noexcept {
     forget_sched_scratch(sched);
 }
 
+void safe_event_free(ggml_backend_event_t event) noexcept {
+    if (event == nullptr) {
+        return;
+    }
+    contained_free("ggml_backend_event_free", [&] { ggml_backend_event_free(event); });
+}
+
+void safe_backend_synchronize(ggml_backend_t backend) noexcept {
+    if (backend == nullptr) {
+        return;
+    }
+    contained_free("ggml_backend_synchronize", [&] { ggml_backend_synchronize(backend); });
+}
+
 void release_compute_scratch(ggml_backend_sched_t & sched, struct ggml_context *& compute_ctx) noexcept {
     safe_sched_free(sched);
     sched = nullptr;
@@ -404,11 +418,19 @@ void release_compute_scratch(ggml_backend_sched_t & sched, struct ggml_context *
     }
 }
 
+void GraphArena::AlignedDeleter::operator()(uint8_t * p) const noexcept {
+    ::operator delete[](p, std::align_val_t{ GGML_MEM_ALIGN });
+}
+
 ggml_context * GraphArena::init(size_t bytes) {
+    if (bytes == 0) {
+        return nullptr;
+    }
     if (size_ < bytes) {
-        buf_.reset(new (std::nothrow) uint8_t[bytes]);
-        size_ = buf_ != nullptr ? bytes : 0;
-        if (buf_ == nullptr) {
+        auto * p = static_cast<uint8_t *>(::operator new[](bytes, std::align_val_t{ GGML_MEM_ALIGN }, std::nothrow));
+        buf_.reset(p);
+        size_ = p != nullptr ? bytes : 0;
+        if (p == nullptr) {
             return nullptr;
         }
     }

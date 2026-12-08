@@ -244,6 +244,23 @@ std::filesystem::path self_dir() {
 #endif
 }
 
+// Reject untrusted architecture names (read from a GGUF's general.architecture)
+// that could traverse outside the plugin search directories or inject drive
+// letters / separators into a DLL/SO filename before dlopen/LoadLibrary runs.
+bool is_safe_arch_plugin_name(const char * name) {
+    if (name == nullptr || name[0] == '\0') {
+        return false;
+    }
+    for (const unsigned char * p = reinterpret_cast<const unsigned char *>(name); *p != '\0'; ++p) {
+        const bool ok =
+            (*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') || (*p >= '0' && *p <= '9') || *p == '_' || *p == '-';
+        if (!ok) {
+            return false;
+        }
+    }
+    return true;
+}
+
 const Arch * load_plugin_file(const std::filesystem::path & file_path, const char * expected_name) {
     std::error_code ec;
     if (!std::filesystem::is_regular_file(file_path, ec)) {
@@ -322,8 +339,10 @@ const Arch * load_plugin_file(const std::filesystem::path & file_path, const cha
     }
 
     const auto * arch = static_cast<const Arch *>(plugin->arch);
-    if (expected_name != nullptr && plugin->arch_name != nullptr) {
-        if (std::strcmp(plugin->arch_name, expected_name) != 0 && std::strcmp(arch->name, expected_name) != 0) {
+    if (expected_name != nullptr) {
+        const bool matches_plugin = plugin->arch_name != nullptr && std::strcmp(plugin->arch_name, expected_name) == 0;
+        const bool matches_arch   = arch->name != nullptr && std::strcmp(arch->name, expected_name) == 0;
+        if (!matches_plugin && !matches_arch) {
 #if defined(_WIN32)
             FreeLibrary(static_cast<HMODULE>(module_handle));
 #else
@@ -370,7 +389,9 @@ transcribe_status register_arch_dir(const char * dir) {
         canonical = p;  // is_directory just succeeded; keep the caller's spelling
     }
     std::lock_guard<std::mutex> lock(g_plugin_mutex);
-    g_custom_dirs.push_back(std::move(canonical));
+    if (std::find(g_custom_dirs.begin(), g_custom_dirs.end(), canonical) == g_custom_dirs.end()) {
+        g_custom_dirs.push_back(std::move(canonical));
+    }
     return TRANSCRIBE_OK;
 }
 
@@ -504,6 +525,11 @@ const Arch * find_arch(const char * name, const char * model_hint_path) {
     // run unasked nor shadow the host's plugin. The current working directory
     // is never searched (DLL-planting territory; the library's own folder
     // already covers a CLI run from its build tree).
+    if (!is_safe_arch_plugin_name(name)) {
+        transcribe::log_msg(TRANSCRIBE_LOG_LEVEL_WARN,
+                            "transcribe: refusing plugin lookup for unsafe architecture name '%s'\n", name);
+        return nullptr;
+    }
     std::vector<std::filesystem::path> search_dirs;
 
     for (const auto & cd : g_custom_dirs) {

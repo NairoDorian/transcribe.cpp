@@ -113,6 +113,8 @@ void cleanup_cpu_backend_threadpool(ggml_backend_t backend) noexcept;
 void safe_backend_free(ggml_backend_t backend) noexcept;
 void safe_buffer_free(ggml_backend_buffer_t buffer) noexcept;
 void safe_sched_free(ggml_backend_sched_t sched) noexcept;
+void safe_event_free(ggml_backend_event_t event) noexcept;
+void safe_backend_synchronize(ggml_backend_t backend) noexcept;
 
 // Release a session's per-run compute scratch: the scheduler (whose
 // allocator only ever grows) first, then the no_alloc graph context. Both
@@ -141,8 +143,12 @@ class GraphArena {
     struct ggml_context * init(size_t bytes);
 
   private:
-    std::unique_ptr<uint8_t[]> buf_;
-    size_t                     size_ = 0;
+    struct AlignedDeleter {
+        void operator()(uint8_t * p) const noexcept;
+    };
+
+    std::unique_ptr<uint8_t, AlignedDeleter> buf_;
+    size_t                                   size_ = 0;
 };
 
 // --- reclaiming device memory on an allocation-failure path (A7) -------------

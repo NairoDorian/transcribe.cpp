@@ -786,6 +786,10 @@ void test_language_allowlist_validation() {
     p.n_allowed_languages = 2;
     CHECK(prompt_run(model, p) == TRANSCRIBE_ERR_UNSUPPORTED_LANGUAGE);
 
+    // "auto" is auto-detect, not an explicit language, so the allowlist still applies.
+    p.language = "auto";
+    CHECK(prompt_run(model, p) == TRANSCRIBE_ERR_UNSUPPORTED_LANGUAGE);
+
     // An explicit language wins: the list is not read at all.
     p.language = "fr";
     CHECK(prompt_run(model, p) == TRANSCRIBE_OK);
@@ -794,6 +798,11 @@ void test_language_allowlist_validation() {
     transcribe::set_feature(&model, TRANSCRIBE_FEATURE_LANGUAGE_ALLOWLIST, true);
     CHECK(prompt_run(model, p) == TRANSCRIBE_OK);
     CHECK(g_seen_params.allowed_languages == langs && g_seen_params.n_allowed_languages == 2);
+
+    // Invalid allowlist_letters enum value must be rejected.
+    p.allowlist_letters = static_cast<transcribe_allowlist_letters>(99);
+    CHECK(prompt_run(model, p) == TRANSCRIBE_ERR_INVALID_ARG);
+    p.allowlist_letters = TRANSCRIBE_ALLOWLIST_LETTERS_DEFAULT;
 
     // Shape.
     p.n_allowed_languages = -1;

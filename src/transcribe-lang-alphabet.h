@@ -64,7 +64,7 @@ inline uint16_t letter_script(uint32_t cp) {
         return k_script_hebrew;
     }
     if ((cp >= 0x0600 && cp <= 0x06FF) || (cp >= 0x0750 && cp <= 0x077F) || (cp >= 0x08A0 && cp <= 0x08FF) ||
-        (cp >= 0xFB50 && cp <= 0xFDFF) || (cp >= 0xFE70 && cp <= 0xFEFF)) {
+        (cp >= 0xFB50 && cp <= 0xFDFF) || (cp >= 0xFE70 && cp <= 0xFEFC)) {
         return k_script_arabic;
     }
     if (cp >= 0x0900 && cp <= 0x097F) {

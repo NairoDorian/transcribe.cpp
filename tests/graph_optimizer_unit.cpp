@@ -65,9 +65,29 @@ static bool preserve_views_and_outputs() {
     return ok;
 }
 
+static bool preserve_dup_of_view() {
+    auto * ctx    = ggml_init({ 1024 * 1024, nullptr, true });
+    auto * x      = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, 8);
+    auto * view   = ggml_view_1d(ctx, x, 4, 0);
+    auto * copy   = ggml_dup(ctx, view);
+    auto * output = ggml_scale(ctx, copy, 2.0f);
+    ggml_set_output(output);
+    auto * graph = ggml_new_graph(ctx);
+    ggml_build_forward_expand(graph, output);
+    auto       report = transcribe::optimize_inference_graph(graph, true);
+    const bool ok     = report.copies == 0 && report.before == report.after && output->src[0] == copy;
+    if (!ok) {
+        std::fprintf(stderr, "dup-of-view preservation: nodes=%d->%d copies=%d src_kept=%d\n", report.before,
+                     report.after, report.copies, output->src[0] == copy);
+    }
+    ggml_free(ctx);
+    return ok;
+}
+
 int main() {
     std::array<float, 8> baseline{}, optimized{};
-    if (!run(false, baseline) || !run(true, optimized) || baseline != optimized || !preserve_views_and_outputs()) {
+    if (!run(false, baseline) || !run(true, optimized) || baseline != optimized || !preserve_views_and_outputs() ||
+        !preserve_dup_of_view()) {
         std::fprintf(stderr, "graph optimizer numerical or storage-preservation failure\n");
         return 1;
     }

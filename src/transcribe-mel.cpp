@@ -29,7 +29,7 @@
 #include "transcribe-env.h"
 #include "transcribe-spectrum-simd.h"
 
-#if defined(__AVX2__)
+#if defined(__AVX2__) && (defined(__FMA__) || defined(_MSC_VER))
 #    include <immintrin.h>
 #endif
 
@@ -299,7 +299,7 @@ static inline double compute_filterbank_dot(const float * fb_row,
                                             int           k_end,
                                             int           n_freq,
                                             bool          disable_simd) {
-#if defined(__AVX2__)
+#if defined(__AVX2__) && (defined(__FMA__) || defined(_MSC_VER))
     if (!disable_simd) {
         __m256d acc0 = _mm256_setzero_pd();
         __m256d acc1 = _mm256_setzero_pd();
@@ -763,15 +763,7 @@ transcribe_status MelFrontend::compute_incremental(MelStreamState &     state,
         if (stft_threads <= 1) {
             write_span(0);
         } else {
-            std::vector<std::thread> pool;
-            pool.reserve(static_cast<size_t>(stft_threads - 1));
-            for (int tid = 1; tid < stft_threads; ++tid) {
-                pool.emplace_back([&write_span, tid]() { write_span(tid); });
-            }
-            write_span(0);
-            for (auto & th : pool) {
-                th.join();
-            }
+            run_on_threads(stft_threads, write_span);
         }
     }
 

@@ -79,6 +79,7 @@ void end_stream(transcribe_diarize_session * s, const transcribe::DiarizeOps * o
         s->stream_live = false;
         ops->stream_reset(s);
     }
+    s->release_scratch();
     s->stream_samples = 0;
     s->stream_segments.reset();
 }

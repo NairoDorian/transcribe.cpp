@@ -963,16 +963,27 @@ const Kernels & kernels_for(Isa isa) {
 }
 
 // TRANSCRIBE_EARSHOT_ISA caps Auto (benchmarks, tests); unset or unknown = no cap.
-Isa env_cap() {
-    static const Isa cap = [] {
+bool ascii_iequals(const char * a, const char * b) noexcept {
+    if (a == nullptr || b == nullptr) {
+        return false;
+    }
+    while (*a != '\0' && *b != '\0') {
+        if (std::tolower(static_cast<unsigned char>(*a)) != std::tolower(static_cast<unsigned char>(*b))) {
+            return false;
+        }
+        ++a;
+        ++b;
+    }
+    return *a == '\0' && *b == '\0';
+}
+
+Isa env_cap() noexcept {
+    static const Isa cap = []() noexcept {
         const char * raw = transcribe::env::str("TRANSCRIBE_EARSHOT_ISA");
-        std::string  v   = raw != nullptr ? raw : "";
-        std::transform(v.begin(), v.end(), v.begin(),
-                       [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-        if (v == "baseline") {
+        if (ascii_iequals(raw, "baseline")) {
             return Isa::Baseline;
         }
-        if (v == "avx2") {
+        if (ascii_iequals(raw, "avx2")) {
             return Isa::Avx2;
         }
         return Isa::Auto;

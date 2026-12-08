@@ -5,6 +5,38 @@ the commits that carry the detail; `git show <sha>` has the measurements. Most
 upstream merges are not listed (`git log --merges upstream/main..HEAD`); the
 ones listed carry fork-side merge decisions. Overview: [README.md](README.md).
 
+## 2026-12-08 — ggml 1.2.0 bump and full dependency refresh
+
+Commits: `0a22ce02` (`ggml` `v1.1.0` → `v1.2.0`), `79ded1c0` (Rust, npm, CI,
+`dr_wav`, `clang-format`), `c8e88ed2` (`scripts/envs/*` + `cu135`).
+
+- **`ggml` `1.1.0` → `1.2.0` (`4b326040`):** Re-vendored via `scripts/sync-ggml.sh`
+  against upstream `https://github.com/ggml-org/ggml.git` (switched `ggml/UPSTREAM`
+  from SSH to HTTPS so `--check` works without SSH keys), and refreshed patches
+  `0002` (`GGML_USE_HRX`), `0102` (Vulkan `GGML_TYPE_F8_E4M3` context), and `0103`
+  (preserving upstream `!bias_indexed` alongside our `ne31_max` bounds check).
+  `scripts/sync-ggml.sh --check` reproduces `HEAD:ggml` byte-for-byte.
+- **Core & tooling dependencies:** Bumped Rust direct floors (`serde_json`
+  `1.0.157`, `postcard` `1.2.0`) and `Cargo.lock` (`cc` `1.13.0`,
+  `find-msvc-tools` `0.1.17`, `memchr` `2.8.4`, `rustc-hash` `2.1.4`); TypeScript
+  / npm (`koffi` `^3.4.1`, `@types/node` `^26.6.11`, `typescript`
+  `7.2.0-dev.20261208.1`, 0 vulnerabilities); `examples/common/dr_wav.h` (latest
+  `mackron/dr_libs` RF64/null-check fixes); GitHub Actions (`actions/setup-node`
+  `v7.2.0`, `astral-sh/setup-uv` `v10.4.2`); and `clang-format` `23.1.2` →
+  `23.1.5` (455 files checked, 0 diffs).
+- **Reference Python environments (`scripts/envs/*`):** Bumped PyTorch nightly
+  CUDA index `cu134` → `cu135` across all 20 PyTorch envs (matching the local
+  CUDA 13.5 toolkit) and ran `uv lock --upgrade` across 27 of 28 envs
+  (`cohere_v2` skipped due to its upstream local-path editable source).
+- **Post-bump verification:** All gates re-verified on `ggml 1.2.0`: CPU Debug
+  CTest (82/82), Shared Release CTest (6/6), Python `pytest` (235/235),
+  TypeScript `npm test` with `koffi 3.4.1` (37/37), Rust full suite + `clippy` +
+  `bindgen --check` + `rust_package_audit` (57/57), Android ARM64 NDK r30
+  (641/642 clean), live RTX 4070 Vulkan (`NV_coopmat2v`, 25/25 + 3/3 exact parity),
+  and live RTX 4070 CUDA 13.5 (`sm_89`, 27/27 + 4/4 exact parity including
+  Parakeet device/host, R2T2 `StepPipeline` & CUDA graphs, and 4-model Multi-STT
+  concurrent vs serial determinism).
+
 ## 2026-12-08 — upstream v0.6.0 merge and third whole-fork audit
 
 Record: [audit-2026-12-08.md](audit-2026-12-08.md), upstream merge `40637745`

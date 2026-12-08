@@ -14,8 +14,8 @@ latest whole-fork audit is [audit-2026-12-08.md](audit-2026-12-08.md)
 | | |
 |---|---|
 | Upstream base | 0.6.0, merged through `fcdf11ce` (2026-12-08, merge `40637745`) |
-| ggml | master `2ca32666` + upstream patches `0001`–`0006` + fork patches `0101`–`0104` ([patches/ggml](../../patches/ggml)) |
-| Divergence | 159 fork commits and 38 merges on top of `upstream/main`; the public C ABI is additive only (`struct_size`-versioned fields, new entry points) |
+| ggml | `v1.2.0` (`4b326040`) + upstream patches `0001`–`0006` + fork patches `0101`–`0104` ([patches/ggml](../../patches/ggml)) |
+| Divergence | 174 fork commits and 38 merges on top of `upstream/main`; the public C ABI is additive only (`struct_size`-versioned fields, new entry points) |
 | Consumers | FreeSpeech (`Handy_V2`, desktop Multi-STT on CUDA, tracks `main`), FreeSpeech (Android arm64, Vulkan, pinned revision) |
 | Contract with FreeSpeech | [../freespeech-engine-integration.md](../freespeech-engine-integration.md) |
 | Roadmap | [../plans/2026-11-fork-master-plan.md](../plans/2026-11-fork-master-plan.md) |

@@ -17,7 +17,7 @@
 use transcribe_cpp_sys as sys;
 use transcribe_cpp_types::{
     AllowlistLetters, Backend, CommitPolicy, Diarize, ExtSlot, Feature, Itn, KvType, Pnc,
-    StreamState, Task, TimestampKind,
+    StreamState, Task, TimestampKind, TranscriptStyle,
 };
 
 /// Convert a plain-data value into its C representation.
@@ -125,6 +125,18 @@ impl ToRaw for Diarize {
     }
 }
 
+impl ToRaw for TranscriptStyle {
+    type Raw = sys::transcribe_transcript_style;
+    fn to_raw(self) -> Self::Raw {
+        use sys::transcribe_transcript_style as S;
+        match self {
+            TranscriptStyle::Default => S::TRANSCRIBE_TRANSCRIPT_STYLE_DEFAULT,
+            TranscriptStyle::Verbatim => S::TRANSCRIBE_TRANSCRIPT_STYLE_VERBATIM,
+            TranscriptStyle::Clean => S::TRANSCRIBE_TRANSCRIPT_STYLE_CLEAN,
+        }
+    }
+}
+
 impl ToRaw for Backend {
     type Raw = sys::transcribe_backend_request;
     fn to_raw(self) -> Self::Raw {
@@ -216,6 +228,7 @@ pub enum AbiStruct {
     TurnSessionParams,
     TurnParams,
     TurnResult,
+    DiarizeResult,
 }
 
 impl AbiStruct {
@@ -255,6 +268,7 @@ impl AbiStruct {
             AbiStruct::TurnSessionParams => A::TRANSCRIBE_ABI_TURN_SESSION_PARAMS,
             AbiStruct::TurnParams => A::TRANSCRIBE_ABI_TURN_PARAMS,
             AbiStruct::TurnResult => A::TRANSCRIBE_ABI_TURN_RESULT,
+            AbiStruct::DiarizeResult => A::TRANSCRIBE_ABI_DIARIZE_RESULT,
         }
     }
 }
@@ -320,6 +334,7 @@ mod tests {
                     Feature::TranscriptPrefix,
                     F::TRANSCRIBE_FEATURE_TRANSCRIPT_PREFIX,
                 ),
+                (Feature::TranscriptStyle, F::TRANSCRIBE_FEATURE_TRANSCRIPT_STYLE),
                 (
                     Feature::LanguageAllowlist,
                     F::TRANSCRIBE_FEATURE_LANGUAGE_ALLOWLIST,

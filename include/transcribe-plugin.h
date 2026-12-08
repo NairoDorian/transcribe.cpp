@@ -10,10 +10,11 @@
 
 #include <stdint.h>
 
-// Run params gained allowlist_letters (ABI 5; ABI 4 added the stream
-// language-allowlist storage to the session base, ABI 3 the VAD ops table to
-// Arch); rebuild modules from earlier layouts.
-#define TRANSCRIBE_ARCH_PLUGIN_ABI_VERSION 5
+// ABI 6: Arch split load into load_header/load_weights (metadata_only) and
+// DiarizeOps gained streaming hooks; ABI 5 added allowlist_letters to run
+// params; ABI 4 added stream language-allowlist storage to session base; ABI 3
+// added the VAD ops table to Arch. Rebuild modules from earlier layouts.
+#define TRANSCRIBE_ARCH_PLUGIN_ABI_VERSION 6
 
 #if defined(_WIN32)
 #    define TRANSCRIBE_PLUGIN_EXPORT __declspec(dllexport)

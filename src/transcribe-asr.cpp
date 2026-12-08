@@ -121,6 +121,14 @@ transcribe_status validate_run_params_common(const transcribe_session * session,
         default:
             return TRANSCRIBE_ERR_INVALID_ARG;
     }
+    switch (enum_field_raw(&params->transcript_style)) {
+        case TRANSCRIBE_TRANSCRIPT_STYLE_DEFAULT:
+        case TRANSCRIBE_TRANSCRIPT_STYLE_VERBATIM:
+        case TRANSCRIBE_TRANSCRIPT_STYLE_CLEAN:
+            break;
+        default:
+            return TRANSCRIBE_ERR_INVALID_ARG;
+    }
     if (params->timestamps != TRANSCRIBE_TIMESTAMPS_AUTO) {
         const int req_rank = timestamp_rank(params->timestamps);
         const int max_rank = timestamp_rank(session->model->caps.max_timestamp_kind);
@@ -128,19 +136,11 @@ transcribe_status validate_run_params_common(const transcribe_session * session,
             return TRANSCRIBE_ERR_UNSUPPORTED_TIMESTAMPS;
         }
     }
-    if (params->language != nullptr && session->model->caps.n_languages > 0 &&
-        session->model->caps.languages != nullptr) {
-        bool found = false;
-        for (int i = 0; i < session->model->caps.n_languages; ++i) {
-            const char * entry = session->model->caps.languages[i];
-            if (entry != nullptr && std::strcmp(entry, params->language) == 0) {
-                found = true;
-                break;
-            }
-        }
-        if (!found) {
-            return TRANSCRIBE_ERR_UNSUPPORTED_LANGUAGE;
-        }
+    // Source-language gate: the advertised languages plus any aliases or
+    // mode keywords ("auto") the family declared at load. Inert when the
+    // model advertises no languages.
+    if (params->language != nullptr && !session->model->accepts_language(params->language)) {
+        return TRANSCRIBE_ERR_UNSUPPORTED_LANGUAGE;
     }
     // Language allowlist (automatic detection only; an explicit `language`
     // wins and the list is not read). Shape is checked here; each family
@@ -777,7 +777,7 @@ static void publish_observable_delta(transcribe_session *       session,
     }
 }
 
-// Advisory pnc/itn warning. Emits a WARN when a non-DEFAULT request hits a
+// Advisory pnc/itn/diarize/transcript_style warning. Emits a WARN when a non-DEFAULT request hits a
 // model that does not support runtime control of that axis, then returns so
 // the dispatcher proceeds with best-effort semantics. The reserved
 // TRANSCRIBE_ERR_UNSUPPORTED_PNC / _ITN codes are NOT returned today
@@ -799,6 +799,7 @@ void warn_unsupported_advisory(const struct transcribe_model * model, const stru
     const int pnc_raw     = enum_field_raw(&rp->pnc);
     const int itn_raw     = enum_field_raw(&rp->itn);
     const int diarize_raw = enum_field_raw(&rp->diarize);
+    const int style_raw   = enum_field_raw(&rp->transcript_style);
 
     char buf[512];
     if (pnc_raw != TRANSCRIBE_PNC_MODE_DEFAULT && !transcribe::has_feature(model, TRANSCRIBE_FEATURE_PNC)) {
@@ -835,6 +836,18 @@ void warn_unsupported_advisory(const struct transcribe_model * model, const stru
                       req, arch_name, variant);
         transcribe::log_msg(TRANSCRIBE_LOG_LEVEL_WARN, "%s", buf);
     }
+    if (style_raw != TRANSCRIBE_TRANSCRIPT_STYLE_DEFAULT &&
+        !transcribe::has_feature(model, TRANSCRIBE_FEATURE_TRANSCRIPT_STYLE)) {
+        const char * req = (style_raw == TRANSCRIBE_TRANSCRIPT_STYLE_CLEAN) ? "CLEAN" : "VERBATIM";
+        std::snprintf(buf, sizeof(buf),
+                      "transcribe_run: caller requested transcript_style=%s but model '%s' "
+                      "(variant '%s') does not support transcript style control; output "
+                      "will use the model's default behavior. Use "
+                      "transcribe_model_supports(model, TRANSCRIBE_FEATURE_TRANSCRIPT_STYLE) "
+                      "to pre-check.",
+                      req, arch_name, variant);
+        transcribe::log_msg(TRANSCRIBE_LOG_LEVEL_WARN, "%s", buf);
+    }
 }
 
 }  // namespace
@@ -853,6 +866,9 @@ static transcribe_status transcribe_session_init_impl(struct transcribe_model * 
     }
     if ((model->roles & TRANSCRIBE_ROLE_ASR) == 0) {
         return TRANSCRIBE_ERR_UNSUPPORTED_ROLE;
+    }
+    if (const auto st = transcribe::reject_metadata_only(model, "transcribe_session_init"); st != TRANSCRIBE_OK) {
+        return st;
     }
     // NULL params means "all defaults" (see transcribe_model_load_file).
     struct transcribe_session_params params_defaults;

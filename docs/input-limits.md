@@ -57,7 +57,8 @@ value at the default context; for the effective limit under a lowered
 
 | Families | Limit | Behavior |
 | --- | --- | --- |
-| whisper, parakeet (all variants), voxtral_realtime, gigaam | none (`max_audio_ms = 0`) | Long audio is windowed internally and stitched (whisper, gigaam), processed by an unbounded/streaming encoder (parakeet, voxtral_realtime), or padded if short. No practical limit; all four **ignore `n_ctx`** (it cannot lower a limit they don't have). whisper, parakeet and gigaam never error on length. voxtral_realtime has one exception — its absolute `dec_max_position` cap (~2.9 h, see below): a clip past it returns `INPUT_TOO_LONG` (one-shot/batch), and a stream that reaches it flags `was_truncated`. |
+| whisper, parakeet (all variants), voxtral_realtime, gigaam, sortformer (diarize) | none (`max_audio_ms = 0`) | Long audio is windowed internally and stitched (whisper, gigaam), processed by an unbounded/streaming encoder (parakeet, voxtral_realtime), or padded if short. No practical limit; all of them **ignore `n_ctx`** (it cannot lower a limit they don't have). whisper, parakeet and gigaam never error on length. voxtral_realtime has one exception — its absolute `dec_max_position` cap (~2.9 h, see below): a clip past it returns `INPUT_TOO_LONG` (one-shot/batch), and a stream that reaches it flags `was_truncated`. |
+| cohere_v2 | none (`max_audio_ms = 0`) | Audio over 30 s is split by the reference energy chunker into pieces of at most 35 s. Each cut falls in the quietest 100 ms window of the last 5 s before the 35 s mark. Each piece is decoded on its own, and the pieces are joined. It never errors on length. Unlike the rows above, `n_ctx` is not ignored: it lowers the per-piece decode cap (512 tokens including the prompt), and a piece that reaches the cap returns `TRANSCRIBE_ERR_OUTPUT_TRUNCATED` with the partial text. |
 
 Whisper slices audio into 30 s windows with prev-context stitching; gigaam
 encodes audio past its 25 s training window in overlapping windows of at most
@@ -67,14 +68,24 @@ per run, not a fixed wall). This holds for every parakeet variant, including the
 cache-aware streaming RNN-T member (`nemotron-3.5-asr-streaming-0.6b`): the
 RNN-T transducer has no decoder context window, and the cache-aware path carries
 constant-memory caches (`cache_last_channel` / `cache_last_time` + the decoder
-LSTM state) rather than a growing KV, so it is unbounded. These families do not
-need and do not have a length gate.
+LSTM state) rather than a growing KV, so it is unbounded. Sortformer streams
+fixed-size chunks through a constant-size speaker cache and FIFO. These
+families do not need and do not have a length gate.
+
+nemotron3_diar (Nemotron-3-Diarization, DIARIZE role) is also unbounded: no
+length cap, and a diarize session has no context size to lower. Every streaming step re-encodes a bounded window: speaker
+cache + FIFO + chunk + lookahead (at most 264 + 264 + 13 = 541 encoder frames at
+`low_latency`; 264 + 40 + 380 = 684 at `very_high_latency`), so per-step compute
+and graph memory are constant in audio length. Only the stored mel and the
+10 ms output probabilities (8 floats per 10 ms, ~11.5 MB per hour) grow with the
+input. `transcribe_diarize_run` on input shorter than one hop (160 samples)
+returns `TRANSCRIBE_OK` with an empty result (0 frames, no speaker rows), matching NeMo's floor(n / 160) framing.
 
 ### 2. Hard context cap — reject up front
 
 | Families | Limit source | Behavior |
 | --- | --- | --- |
-| qwen3_asr, canary_qwen, funasr_nano, granite, granite_nar, voxtral, cohere, canary, moonshine_streaming | decoder context window (`dec_max_position_embeddings` / `dec_max_seq`), or an encoder-side positional table (`enc_pos_emb_max_len` for cohere/canary; the adapter `pos_emb` table, 4096 frames = 81.9 s, for moonshine_streaming) — all from GGUF | KV cache grows to fit, clamped to the model's true max. Over-length input is **rejected before the decode** (or before the encoder, where the encoder table is the binding limit) with `TRANSCRIBE_ERR_INPUT_TOO_LONG`. A moonshine_streaming *stream* that reaches its cap is truncated instead (see "Streaming is the exception"). |
+| qwen3_asr, canary_qwen, funasr_nano, granite, granite_nar, voxtral, moss, cohere, canary, moonshine_streaming | decoder context window (`dec_max_position_embeddings` / `dec_max_seq`), or an encoder-side positional table (`enc_pos_emb_max_len` for cohere/canary; the adapter `pos_emb` table, 4096 frames = 81.9 s, for moonshine_streaming) — all from GGUF | KV cache grows to fit, clamped to the model's true max. Over-length input is **rejected before the decode** (or before the encoder, where the encoder table is the binding limit) with `TRANSCRIBE_ERR_INPUT_TOO_LONG`. A moonshine_streaming *stream* that reaches its cap is truncated instead (see "Streaming is the exception"). |
 
 A clip's sample count deterministically fixes its decoder prefill size or
 encoder frame count, so the library checks the relevant bound before running
@@ -107,7 +118,9 @@ A greedy decode can also fall into repeating one phrase until the budget runs
 out. The greedy families (`canary`, `canary_qwen`, `cohere`, `funasr_nano`,
 `granite`, `moonshine`, `moonshine_streaming`, `moss`, `qwen3_asr`, `voxtral`)
 have some protection against this, so that you don't infinitely decode
-on sequences which are identical and are obviously looping
+on sequences which are identical and are obviously looping.
+`cohere_v2` has none, because its reference greedy decode has none. A looping
+chunk runs to its 512-token cap and returns `TRANSCRIBE_ERR_OUTPUT_TRUNCATED`.
 
 ### 3. Soft window — warn and proceed
 
@@ -165,7 +178,9 @@ but `effective_max_audio_ms` stays pinned to the encoder input bound.
 **Chunked / unbounded families (bucket 1) ignore `n_ctx` entirely.** whisper,
 parakeet, and voxtral_realtime have no lowerable context ceiling, so a non-zero
 `n_ctx` is a documented no-op and `transcribe_session_get_limits()` keeps
-reporting them unbounded. voxtral_realtime is the subtle case: it *does* have an
+reporting them unbounded. cohere_v2 is the exception: its input is unbounded
+as well, but `n_ctx` lowers the per-chunk output cap, which is 512 tokens
+including the prompt. voxtral_realtime is the subtle case: it *does* have an
 absolute decoder position cap (`dec_max_position`, ~2.9 h of audio), but that is
 the model's true RoPE wall — not a memory ceiling a caller can lower — so
 `n_ctx` does not narrow it (its decoder KV is a constant-memory sliding ring;

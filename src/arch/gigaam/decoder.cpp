@@ -105,6 +105,36 @@ void matvec_t_add(const float * Wt, const float * b, const float * x, int out, i
     }
 }
 
+// Four-frame batched variant of matvec_t_add (b == nullptr): reads each column
+// of Wt once for four consecutive frames, cutting weight bandwidth 4x on wide
+// joints (e.g. GigaAM Multilingual-v2's 4027-class head) while keeping the
+// exact per-element summation order of matvec_t_add.
+void matvec_t_4(const float * Wt, const float * x4, int out, int in_dim, float * y4) {
+    const float * x0      = x4;
+    const float * x1      = x4 + in_dim;
+    const float * x2      = x4 + 2 * static_cast<size_t>(in_dim);
+    const float * x3      = x4 + 3 * static_cast<size_t>(in_dim);
+    float * __restrict y0 = y4;
+    float * __restrict y1 = y4 + out;
+    float * __restrict y2 = y4 + 2 * static_cast<size_t>(out);
+    float * __restrict y3 = y4 + 3 * static_cast<size_t>(out);
+    std::fill(y4, y4 + 4 * static_cast<size_t>(out), 0.0f);
+    for (int j = 0; j < in_dim; ++j) {
+        const float xj0              = x0[j];
+        const float xj1              = x1[j];
+        const float xj2              = x2[j];
+        const float xj3              = x3[j];
+        const float * __restrict col = Wt + static_cast<size_t>(j) * out;
+        for (int i = 0; i < out; ++i) {
+            const float w = col[i];
+            y0[i] += w * xj0;
+            y1[i] += w * xj1;
+            y2[i] += w * xj2;
+            y3[i] += w * xj3;
+        }
+    }
+}
+
 // Row-major [rows, cols] to [cols, rows]. Empty when the size is not
 // rows * cols.
 std::vector<float> transposed(const std::vector<float> & m, int rows, int cols) {
@@ -326,7 +356,12 @@ static void joint_argmax_span(const HostDecoderWeights & h,
     cblas_sgemm(CblasRowMajor, CblasNoTrans, CblasTrans, n_frames, n_classes, joint_h, 1.0f, join.data(), joint_h,
                 h.joint_out_w.data(), joint_h, 0.0f, logits.data(), n_classes);
 #else
-    for (int t = 0; t < n_frames; ++t) {
+    int t = 0;
+    for (; t + 4 <= n_frames; t += 4) {
+        matvec_t_4(h.joint_out_w_t.data(), join.data() + static_cast<size_t>(t) * joint_h, n_classes, joint_h,
+                   logits.data() + static_cast<size_t>(t) * n_classes);
+    }
+    for (; t < n_frames; ++t) {
         matvec_t_add(h.joint_out_w_t.data(), nullptr, join.data() + static_cast<size_t>(t) * joint_h, n_classes,
                      joint_h, logits.data() + static_cast<size_t>(t) * n_classes);
     }
@@ -416,15 +451,14 @@ transcribe_status decode_rnnt_greedy(const HostDecoderWeights & host,
     bool predictor_dirty = true;
 
     // Speculate over a short span. Consume all leading blank frames, but stop
-    // at the first token because it changes the predictor state. The span
-    // starts short after a token (a character model emits densely, so the
-    // rest of a long span is scored for nothing) and doubles across blank
-    // runs. A frame's scores do not depend on the span, so neither does the
-    // result.
-    constexpr int k_span_min = 4;
-    constexpr int k_span_max = 32;
-    int           lookahead  = k_span_min;
-    int           t          = 0;
+    // at the first token because it changes the predictor state. Frames past
+    // the first token are scored for nothing, so the span starts short after
+    // a token and doubles over blank runs (8 -> 32): ~25% less joint work
+    // than a fixed 32 at a token every ~8 frames, identical tokens.
+    constexpr int lookahead_min = 8;
+    constexpr int lookahead_max = 32;
+    int           lookahead     = lookahead_min;
+    int           t             = 0;
     while (t < T_enc) {
         if (predictor_dirty) {
             if (fresh) {
@@ -447,10 +481,10 @@ transcribe_status decode_rnnt_greedy(const HostDecoderWeights & host,
         }
         if (offset == span) {
             t += span;
-            lookahead = std::min(2 * lookahead, k_span_max);
+            lookahead = std::min(2 * lookahead, lookahead_max);
             continue;
         }
-        lookahead = k_span_min;
+        lookahead = lookahead_min;
 
         // Commit the first token and candidate predictor state at its frame.
         t += offset;

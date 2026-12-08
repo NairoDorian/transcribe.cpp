@@ -102,10 +102,12 @@ endif()
 set(_all_families
     parakeet
     cohere
+    cohere_v2
     canary
     qwen3_asr
     moss
     sortformer
+    nemotron3_diar
     voxtral
     voxtral_realtime
     canary_qwen
@@ -232,6 +234,18 @@ set(_srcs_cohere
     causal_lm/causal_lm.cpp
 )
 
+set(_srcs_cohere_v2
+    arch/cohere_v2/model.cpp
+    arch/cohere_v2/capabilities.cpp
+    arch/cohere_v2/weights.cpp
+    arch/cohere_v2/encoder.cpp
+    arch/cohere_v2/decoder.cpp
+    arch/cohere_v2/longform.cpp
+    arch/cohere_v2/text.cpp
+    arch/cohere_v2/align.cpp
+    conformer/conformer.cpp
+)
+
 set(_srcs_canary
     arch/canary/model.cpp
     arch/canary/capabilities.cpp
@@ -281,6 +295,12 @@ set(_srcs_sortformer
     arch/sortformer/stream.cpp
     arch/sortformer/weights.cpp
     conformer/conformer.cpp
+)
+
+set(_srcs_nemotron3_diar
+    arch/nemotron3_diar/model.cpp
+    arch/nemotron3_diar/stream.cpp
+    arch/nemotron3_diar/weights.cpp
 )
 
 set(_srcs_ecapa_tdnn
@@ -704,6 +724,14 @@ if(WIN32 AND MSVC AND (TRANSCRIBE_BUILD_SHARED OR TRANSCRIBE_SHARED_EMBED))
 endif()
 
 transcribe_apply_warnings(transcribe)
+
+# nemotron3_diar/stream.cpp reproduces torch's CPU float arithmetic bit-for-bit
+# (Sleef logf, ATen sum order) for the speaker-cache top-k; the compiler must not
+# fuse its separate multiplies/adds into FMAs. Clang also honors the in-source
+# `#pragma clang fp contract(off)`; GCC needs the flag.
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    set_source_files_properties(arch/nemotron3_diar/stream.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
+endif()
 
 # -----------------------------------------------------------------------------
 # Dynamic Architecture Plugins (TRANSCRIBE_ARCH_DL)

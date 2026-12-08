@@ -99,6 +99,20 @@ NORM = [
     "head.cls.1.bias",                      # smart_turn classifier LayerNorm bias (.bias)
     "head.pool.2.weight",                   # smart_turn one-row pooling-score projection
     "head.cls.6.weight",                    # smart_turn one-row logit projection
+    "diar.sil_emb",                         # nemotron3_diar AOSC silence embedding
+    "enc.embed.norm.weight",                # nemotron3_diar pre-block LN (dot separator)
+    "enc.blocks.0.norm_1.weight",           # nemotron3_diar pre-LN block norm (norm_ prefix)
+    "ts.ctc.weight",                        # cohere_v2 CTC word-timestamp head (2-D)
+    "ts.boundary.enc_proj.weight",          # cohere_v2 boundary head projection
+    "ts.boundary.subframe_emb",             # cohere_v2 boundary head sub-frame table
+    "ts.boundary.mel_proj.weight",          # cohere_v2 boundary head k=5 conv
+    "ts.boundary.blocks.0.conv.weight",     # cohere_v2 boundary head dilated conv (not Conv)
+    "ts.boundary.blocks.0.pw.weight",       # cohere_v2 boundary head pointwise
+    "ts.boundary.blocks.0.norm.weight",     # cohere_v2 boundary head GroupNorm
+    "ts.boundary.classifier.weight",        # cohere_v2 boundary head classifier
+    "enc.blocks.3.attn.q_norm.weight",      # cohere_v2 encoder per-head q_norm
+    "dec.blocks.0.self_attn.k_norm.weight", # cohere_v2 decoder per-head k_norm
+    "enc.final_norm.weight",                # cohere_v2 encoder output RMSNorm
 ]
 
 # Conv bucket: 2D / depthwise / 1x1 pointwise conv kernels. The loader has no
@@ -121,6 +135,7 @@ CONV = [
     "blk.1.res2.0.conv.weight",             # ecapa_tdnn tap-major k>1 kernel
     "vad.proj.weight",                      # parakeet-ultra VAD head 1x1 conv
     "vad.ctx.weight",                       # parakeet-ultra VAD head k=5 conv
+    "diar.upsample.conv.weight",            # nemotron3_diar subpixel Conv1d (k=3)
 ]
 
 # Linear / Embed: ggml_mul_mat operands and the decoder token embedding.
@@ -152,6 +167,15 @@ LINEAR = [
     "head.vad.readout.weight",              # sava VAD readout (NOT the parakeet vad. conv rule)
     "head.pool.0.weight",                   # smart_turn attention-pooling Linear
     "head.cls.0.weight",                    # smart_turn classifier Linear (NOT the cls.1 LayerNorm)
+    "enc.blocks.0.attn.qkv.weight",         # nemotron3_diar fused q|k|v projection
+    "enc.pre_encode.proj.weight",           # nemotron3_diar feature-stacking projection
+    "enc.blocks.3.ff1.down_proj.weight",    # cohere_v2 SwiGLU down_proj (Linear; the _M one-step bump is a
+                                            # preset rule in resolve_target_type, scoped by general.architecture)
+    "dec.blocks.0.ffn.down_proj.weight",    # cohere_v2 decoder SwiGLU down_proj (same bump)
+    "enc.blocks.3.ff2.gate_proj.weight",    # cohere_v2 SwiGLU gate
+    "dec.blocks.0.ffn.up_proj.weight",      # cohere_v2 decoder SwiGLU up
+    "dec.blocks.0.cross_attn.out.weight",   # cohere_v2 cross-attention output
+    "enc_dec_proj.weight",                  # cohere_v2 encoder bridge
 ]
 
 # KNOWN DRIFT — policy.cpp::classify_tensor places these in the Norm (F32) or
@@ -191,6 +215,7 @@ KNOWN_DRIFT = [
     "frontend.cmvn.shift",                  # Norm (sensevoice CMVN)
     "frontend.cmvn.scale",                  # Norm (sensevoice CMVN)
     "enc.embed.weight",                     # Norm (sensevoice prefix-token table)
+    "lang.embed.weight",                    # Norm (gigaam multilingual language-slot table)
     "enc.after_norm.weight",                # Norm (sensevoice trailing LN)
     "tp_encoders.tp_norm.weight",           # Norm (sensevoice tp LN)
     "enc.embedder.comp.log_k",              # Norm (moonshine-streaming asinh scalar)

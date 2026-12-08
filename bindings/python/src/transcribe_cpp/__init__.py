@@ -55,7 +55,7 @@ from .errors import (
     raise_for_status,
 )
 
-__version__ = "0.5.2"
+__version__ = "0.6.0"
 
 # String-enum types, exported so callers (and type checkers) can name them.
 Backend = Literal["auto", "cpu", "metal", "vulkan", "cpu_accel", "cuda", "rocm"]
@@ -65,12 +65,16 @@ Timestamps = Literal["none", "auto", "segment", "word", "token"]
 Pnc = Literal["default", "off", "on"]
 Itn = Literal["default", "off", "on"]
 Diarize = Literal["default", "off", "on"]
+TranscriptStyle = Literal["default", "verbatim", "clean"]
 SortformerPreset = Literal["default", "very_high_latency", "high_latency", "low_latency"]
+Nemotron3DiarPreset = Literal["default", "very_high_latency", "low_latency",
+                              "very_low_latency", "ultra_low_latency"]
 CommitPolicy = Literal["auto", "on_finalize", "stable_prefix"]
 Feature = Literal[
     "initial_prompt", "temperature_fallback", "long_form",
     "cancellation", "pnc", "itn", "diarization",
     "vocabulary", "context_prompt", "instruct", "transcript_prefix",
+    "transcript_style",
 ]
 
 __all__ = [
@@ -109,15 +113,20 @@ __all__ = [
     "ParakeetStreamOptions",
     "ParakeetBufferedStreamOptions",
     "SortformerDiarizeOptions",
+    "Nemotron3DiarDiarizeOptions",
+    "DiarizeStream",
+    "DiarizeUpdate",
     "VoxtralRealtimeStreamOptions",
     "Backend",
     "SortformerPreset",
+    "Nemotron3DiarPreset",
     "KVType",
     "Task",
     "Timestamps",
     "Pnc",
     "Itn",
     "Diarize",
+    "TranscriptStyle",
     "CommitPolicy",
     "Feature",
     "TranscribeError",
@@ -259,6 +268,11 @@ _DIARIZE = {
     "off": _generated.TRANSCRIBE_DIARIZE_MODE_OFF,
     "on": _generated.TRANSCRIBE_DIARIZE_MODE_ON,
 }
+_TRANSCRIPT_STYLES = {
+    "default": _generated.TRANSCRIBE_TRANSCRIPT_STYLE_DEFAULT,
+    "verbatim": _generated.TRANSCRIBE_TRANSCRIPT_STYLE_VERBATIM,
+    "clean": _generated.TRANSCRIBE_TRANSCRIPT_STYLE_CLEAN,
+}
 _COMMIT_POLICIES = {
     "auto": _generated.TRANSCRIBE_STREAM_COMMIT_AUTO,
     "on_finalize": _generated.TRANSCRIBE_STREAM_COMMIT_ON_FINALIZE,
@@ -287,6 +301,7 @@ _FEATURES = {
     "context_prompt": _generated.TRANSCRIBE_FEATURE_CONTEXT_PROMPT,
     "instruct": _generated.TRANSCRIBE_FEATURE_INSTRUCT,
     "transcript_prefix": _generated.TRANSCRIBE_FEATURE_TRANSCRIPT_PREFIX,
+    "transcript_style": _generated.TRANSCRIBE_FEATURE_TRANSCRIPT_STYLE,
 }
 
 
@@ -600,6 +615,17 @@ class Role(enum.Enum):
 class DiarizeInfo:
     sample_rate: int
     max_speakers: int  # speaker_id is in [1, max_speakers]
+    supports_streaming: bool = False  # DiarizeSession.stream() is available
+
+
+@dataclass(frozen=True)
+class DiarizeUpdate:
+    """Every turn since a diarization stream began. A turn with
+    ``t1_ms == processed_ms`` is still open; the rest are final. After
+    ``flush()`` all are closed and equal ``run()`` on the same audio."""
+
+    segments: tuple[SpeakerSegment, ...]
+    processed_ms: int
 
 
 @dataclass(frozen=True)
@@ -822,7 +848,7 @@ def _cstr(value: str, name: str) -> bytes:
 def _build_run_params(task, language, target_language, timestamps,
                       keep_special_tags, spec_k_drafts, diarize="default",
                       pnc="default", itn="default", vocabulary=None,
-                      prompt=None, prefix=None):
+                      prompt=None, prefix=None, transcript_style="default"):
     if not isinstance(spec_k_drafts, int) or spec_k_drafts < -1:
         raise InvalidArgument(
             f"spec_k_drafts must be -1 (family default), 0 (disabled), or a "
@@ -835,6 +861,8 @@ def _build_run_params(task, language, target_language, timestamps,
     params.pnc = _enum(_PNC, pnc, "pnc")
     params.itn = _enum(_ITN, itn, "itn")
     params.diarize = _enum(_DIARIZE, diarize, "diarize")
+    params.transcript_style = _enum(_TRANSCRIPT_STYLES, transcript_style,
+                                    "transcript_style")
     params.language = _cstr(language, "language") if language else None
     params.target_language = _cstr(target_language, "target_language") if target_language else None
     params.keep_special_tags = keep_special_tags
@@ -1056,6 +1084,40 @@ class SortformerDiarizeOptions(FamilyExtension):
             ext.preset = self._presets[self.preset]
 
 
+class Nemotron3DiarDiarizeOptions(FamilyExtension):
+    """Nemotron-3-Diarization operating-point options for
+    ``DiarizeSession.run()`` (diarize-run slot).
+
+    ``preset`` picks the model card's latency / accuracy bundle:
+    ``"very_high_latency"`` (30.4 s, the offline point; also ``"default"``),
+    ``"low_latency"`` (1.04 s), ``"very_low_latency"`` (0.64 s),
+    ``"ultra_low_latency"`` (0.32 s). Smaller chunks cost more compute per
+    audio second."""
+
+    _slot = "diarize_run"
+    _kind = _generated.TRANSCRIBE_EXT_KIND_NEMOTRON3_DIAR_DIARIZE
+    _struct = _generated.transcribe_nemotron3_diar_diarize_ext
+    _init = "transcribe_nemotron3_diar_diarize_ext_init"
+
+    _presets = {
+        "default": _generated.TRANSCRIBE_NEMOTRON3_DIAR_PRESET_DEFAULT,
+        "very_high_latency": _generated.TRANSCRIBE_NEMOTRON3_DIAR_PRESET_VERY_HIGH_LATENCY,
+        "low_latency": _generated.TRANSCRIBE_NEMOTRON3_DIAR_PRESET_LOW_LATENCY,
+        "very_low_latency": _generated.TRANSCRIBE_NEMOTRON3_DIAR_PRESET_VERY_LOW_LATENCY,
+        "ultra_low_latency": _generated.TRANSCRIBE_NEMOTRON3_DIAR_PRESET_ULTRA_LOW_LATENCY,
+    }
+
+    def __init__(self, *, preset: Nemotron3DiarPreset | None = None):
+        if preset is not None and preset not in self._presets:
+            raise ValueError(f"unknown nemotron3_diar preset {preset!r}; "
+                             f"expected one of {sorted(self._presets)}")
+        self.preset = preset
+
+    def _apply(self, ext) -> None:
+        if self.preset is not None:
+            ext.preset = self._presets[self.preset]
+
+
 # --- high-level handles ---------------------------------------------------
 
 
@@ -1077,7 +1139,8 @@ class Model:
     The native library allows one compute call in flight across ALL sessions
     of a model, so ``Session.run()`` / ``run_batch()`` / ``stream()``,
     ``Stream.feed()`` / ``finalize()`` / ``reset()``, ``DiarizeSession.run()``,
-    ``LangIdSession.run()``, ``VadSession.run()`` / ``stream_feed()`` /
+    ``DiarizeSession.stream()``, ``DiarizeStream.feed()`` / ``flush()`` /
+    ``reset()``, ``LangIdSession.run()``, ``VadSession.run()`` / ``stream_feed()`` /
     ``stream_flush()`` / ``stream_reset()`` and the same ``TurnSession`` calls
     plus ``TurnSession.stream_feed_batch()`` hold a model-wide lock for the
     native call and its copy-out. Calls from other threads wait; a
@@ -1086,10 +1149,11 @@ class Model:
     active stream holds the model's stream lease from ``stream()`` until it is
     finalized, reset, fails, is garbage-collected or its session/model is
     closed. Meanwhile ``run()``, ``run_batch()``, ``stream()``, diarize and
-    langid ``run()`` and VAD / turn ``run()`` / ``stream_feed()`` /
+    langid ``run()``, ``DiarizeSession.stream()``, ``DiarizeStream.feed()`` /
+    ``flush()`` and VAD / turn ``run()`` / ``stream_feed()`` /
     ``stream_flush()`` on any session raise :class:`Busy` once they hold the
-    lock; the stream's own calls proceed. A VAD or turn stream is session
-    state, not a lease.
+    lock; the stream's own calls proceed. A diarize, VAD or turn stream is
+    session state, not a lease.
     ``close()`` and GC never wait for the lock: the handle is closed at once
     and the native free runs right after any in-flight call.
 
@@ -1105,11 +1169,14 @@ class Model:
     rewrite the file in place while the model is open (write a new file and
     rename it over the old one). ``no_mmap=True``, or the
     ``TRANSCRIBE_NO_MMAP=1`` environment variable, copies them instead.
+
+    ``metadata_only=True`` reads only the GGUF header: info properties answer
+    as after a full load, and opening a session raises :class:`InvalidArgument`.
     """
 
     def __init__(self, path: str | os.PathLike, *,
                  backend: Backend = "auto", device: BackendDevice | None = None,
-                 no_mmap: bool = False):
+                 no_mmap: bool = False, metadata_only: bool = False):
         # Live sessions, tracked weakly: close() must free them before the
         # model, because transcribe_model_free is only valid once every
         # derived session is gone (use-after-free otherwise). Created before
@@ -1128,6 +1195,7 @@ class Model:
                 raise TypeError("device must be a BackendDevice returned by backends()")
             params.device = device._handle
         params.no_mmap = bool(no_mmap)
+        params.metadata_only = bool(metadata_only)
 
         handle = ctypes.c_void_p()
         status = _lib.transcribe_model_load_file(
@@ -1360,7 +1428,8 @@ class Model:
         _check(_lib.transcribe_diarize_get_info(self._h, _byref(info)),
                "reading diarize info")
         return DiarizeInfo(sample_rate=info.sample_rate,
-                           max_speakers=info.max_speakers)
+                           max_speakers=info.max_speakers,
+                           supports_streaming=bool(info.supports_streaming))
 
     def diarize_session(self, *, n_threads: int = 0) -> "DiarizeSession":
         """Raises :class:`UnsupportedRole` without the DIARIZE role."""
@@ -1521,10 +1590,11 @@ class _SessionBase:
         """Request cancellation of an in-flight call from another thread: it
         aborts at the next chunk/decode boundary and raises ``Aborted`` (with
         ``partial_result`` where available). The flag is cleared when the next
-        run / run_batch / stream / diarize or langid run / VAD or turn run,
-        stream_feed or stream_flush (or a turn stream_feed_batch listing this
-        session) starts, before it waits for the lock, so a cancel()
-        while queued still aborts it. Lock-free."""
+        run / run_batch / stream / diarize or langid run / diarize stream
+        begin, feed or flush / VAD or turn run, stream_feed or stream_flush (or
+        a turn stream_feed_batch listing this session) starts, before it waits
+        for the lock, so a cancel() while queued still aborts it. An aborted
+        diarize stream feed or flush ends that stream. Lock-free."""
         self._cancel.set()
 
     def close(self) -> None:
@@ -1583,6 +1653,7 @@ class Session(_SessionBase):
             pnc: Pnc = "default",
             itn: Itn = "default",
             diarize: Diarize = "default",
+            transcript_style: TranscriptStyle = "default",
             keep_special_tags: bool = False,
             spec_k_drafts: int = -1,
             family: FamilyExtension | None = None,
@@ -1593,6 +1664,10 @@ class Session(_SessionBase):
 
         ``pnc`` controls punctuation/capitalization and ``itn`` controls
         inverse text normalization on models advertising those features.
+        ``transcript_style`` (``"verbatim"`` keeps fillers and repetitions,
+        ``"clean"`` removes them) applies where ``model.supports(
+        "transcript_style")``; elsewhere a non-default value logs a warning
+        and the model's default output is returned.
         ``family`` is an optional family-specific extension (e.g.
         WhisperRunOptions) carrying per-run knobs for models that accept it.
         ``spec_k_drafts`` tunes speculative decoding on models whose
@@ -1618,7 +1693,8 @@ class Session(_SessionBase):
         array, n_samples = _pcm_to_carray(pcm)
         params = _build_run_params(task, language, target_language, timestamps,
                                    keep_special_tags, spec_k_drafts, diarize, pnc, itn,
-                                   vocabulary, prompt, prefix)
+                                   vocabulary, prompt, prefix,
+                                   transcript_style=transcript_style)
         with self._model._exclusive(
                 "run", busy="a stream is active on this model; "
                             "finish or drop it before run()"):
@@ -1642,6 +1718,7 @@ class Session(_SessionBase):
                   pnc: Pnc = "default",
                   itn: Itn = "default",
                   diarize: Diarize = "default",
+                  transcript_style: TranscriptStyle = "default",
                   keep_special_tags: bool = False,
                   spec_k_drafts: int = -1,
                   family: FamilyExtension | None = None,
@@ -1686,7 +1763,8 @@ class Session(_SessionBase):
 
         params = _build_run_params(task, language, target_language, timestamps,
                                    keep_special_tags, spec_k_drafts, diarize, pnc, itn,
-                                   vocabulary, prompt)
+                                   vocabulary, prompt,
+                                   transcript_style=transcript_style)
         # The native call AND the per-utterance copy-out run under the lock.
         with self._model._exclusive(
                 "run_batch", busy="a stream is active on this model; "
@@ -1741,6 +1819,7 @@ class Session(_SessionBase):
                target_language: str | None = None, timestamps: Timestamps = "none",
                pnc: Pnc = "default", itn: Itn = "default",
                diarize: Diarize = "default",
+               transcript_style: TranscriptStyle = "default",
                keep_special_tags: bool = False, commit_policy: CommitPolicy = "auto",
                stable_prefix_agreement_n: int = 0,
                family: FamilyExtension | None = None,
@@ -1762,7 +1841,8 @@ class Session(_SessionBase):
         # family default (-1).
         run_params = _build_run_params(task, language, target_language, timestamps,
                                        keep_special_tags, -1, diarize, pnc, itn,
-                                       vocabulary, prompt)
+                                       vocabulary, prompt,
+                                       transcript_style=transcript_style)
         sp = _StreamParams()
         _lib.transcribe_stream_params_init(_byref(sp))
         sp.commit_policy = _enum(_COMMIT_POLICIES, commit_policy, "commit_policy")
@@ -2032,11 +2112,20 @@ class Stream:
             pass
 
 
+# transcribe_diarize_run statuses that leave a live stream untouched.
+_DIARIZE_PRE_CLEAR_REJECTIONS = frozenset({
+    _generated.TRANSCRIBE_ERR_INVALID_ARG,
+    _generated.TRANSCRIBE_ERR_BAD_STRUCT_SIZE,
+    _generated.TRANSCRIBE_ERR_UNSUPPORTED_ROLE,
+})
+
+
 class DiarizeSession(_SessionBase):
     """A diarization (who spoke when) context on a model with the DIARIZE
     role. Compute locking and ``Busy`` rules: see ``Model``."""
 
     _free_fn = "transcribe_diarize_session_free"
+    _stream_gen = 0  # class default for handles built without __init__ (tests)
 
     def __init__(self, model: Model, *, n_threads: int = 0):
         self._model = model  # keep the model alive for the session's lifetime
@@ -2050,6 +2139,8 @@ class DiarizeSession(_SessionBase):
         if not handle.value:
             raise TranscribeError("diarize session init returned a null handle")
         self._handle = handle
+        # Bumped by stream() and a run() past validation; older streams ended.
+        self._stream_gen = 0
         self._arm_abort(_lib.transcribe_diarize_set_abort_callback)
 
     def run(self, pcm: PCMLike, *,
@@ -2070,16 +2161,50 @@ class DiarizeSession(_SessionBase):
                                     "finish or drop it before diarize run()"):
             self._attach_family(family, "diarize_run", params)
             h = self._h  # captured under the lock; close() defers its free
-            _check(_lib.transcribe_diarize_run(h, array, n_samples, _byref(params)),
-                   "transcribe_diarize_run")
-            rows = []
-            for i in range(_lib.transcribe_diarize_n_segments(h)):
-                s = _SpeakerSegment()
-                _lib.transcribe_speaker_segment_init(_byref(s))
-                _check(_lib.transcribe_diarize_get_segment(h, i, _byref(s)),
-                       "transcribe_diarize_get_segment")
-                rows.append(_speaker_segment_from(s))
-            return rows
+            status = _lib.transcribe_diarize_run(h, array, n_samples, _byref(params))
+            if status not in _DIARIZE_PRE_CLEAR_REJECTIONS:
+                self._stream_gen += 1  # past validation: the run ended a live stream
+            _check(status, "transcribe_diarize_run")
+            return self._copy_segments(h)
+
+    @staticmethod
+    def _copy_segments(h) -> list[SpeakerSegment]:
+        """Caller holds the compute lock."""
+        rows = []
+        for i in range(_lib.transcribe_diarize_n_segments(h)):
+            s = _SpeakerSegment()
+            _lib.transcribe_speaker_segment_init(_byref(s))
+            _check(_lib.transcribe_diarize_get_segment(h, i, _byref(s)),
+                   "transcribe_diarize_get_segment")
+            rows.append(_speaker_segment_from(s))
+        return rows
+
+    @staticmethod
+    def _copy_update(h) -> DiarizeUpdate:
+        """Caller holds the compute lock."""
+        res = _generated.transcribe_diarize_result()
+        _lib.transcribe_diarize_result_init(_byref(res))
+        _check(_lib.transcribe_diarize_get_result(h, _byref(res)),
+               "transcribe_diarize_get_result")
+        return DiarizeUpdate(segments=tuple(DiarizeSession._copy_segments(h)),
+                             processed_ms=res.processed_ms)
+
+    def stream(self, *, family: FamilyExtension | None = None) -> "DiarizeStream":
+        """Start a stream (ending any live one); ``family`` as for :meth:`run`.
+        The default preset is the offline one: pass ``preset="low_latency"``
+        for live use. Raises :class:`Busy` under an ASR stream lease and
+        :class:`NotImplementedByModel` unless ``supports_streaming``."""
+        self._cancel.clear()
+        params = _generated.transcribe_diarize_params()
+        _lib.transcribe_diarize_params_init(_byref(params))
+        with self._model._exclusive(
+                "diarize_stream_begin", busy="a stream is active on this model; "
+                                             "finish or drop it before diarize stream()"):
+            self._attach_family(family, "diarize_run", params)
+            _check(_lib.transcribe_diarize_stream_begin(self._h, _byref(params)),
+                   "transcribe_diarize_stream_begin")
+            self._stream_gen += 1
+            return DiarizeStream(self, self._stream_gen)
 
     @property
     def timings(self) -> Timings:
@@ -2090,6 +2215,68 @@ class DiarizeSession(_SessionBase):
         _check(_lib.transcribe_diarize_get_timings(self._h, _byref(tm)),
                "transcribe_diarize_get_timings")
         return _timings_from(tm)
+
+
+class DiarizeStream:
+    """A live diarization stream: feed pieces of any size; each call returns the
+    whole :class:`DiarizeUpdate`. ``flush()`` equals ``run()`` on all fed
+    audio. ``reset()`` or leaving ``with`` ends it; dropping it does not.
+    After any end, feed / flush raise :class:`InvalidArgument`."""
+
+    def __init__(self, session: DiarizeSession, gen: int):
+        self._session = session
+        self._gen = gen
+
+    def _live_h(self):
+        """Caller holds the compute lock."""
+        if self._session._stream_gen != self._gen:
+            raise InvalidArgument("this diarize stream has ended (a newer stream or run replaced it)")
+        return self._session._h
+
+    def feed(self, pcm: PCMLike) -> DiarizeUpdate:
+        """Append audio (may be empty). Invalid input leaves the stream
+        intact; an abort (:class:`Aborted`) or processing error ends it."""
+        sess = self._session
+        sess._cancel.clear()
+        array, n_samples = _pcm_to_carray(pcm, allow_empty=True)
+        with sess._model._exclusive(
+                "diarize_feed", busy="a stream is active on this model; "
+                                     "finish or drop it before diarize feed()"):
+            h = self._live_h()
+            _check(_lib.transcribe_diarize_stream_feed(h, array, n_samples),
+                   "transcribe_diarize_stream_feed")
+            return DiarizeSession._copy_update(h)
+
+    def flush(self) -> DiarizeUpdate:
+        """Process the rest, close open turns and end the stream."""
+        sess = self._session
+        sess._cancel.clear()
+        with sess._model._exclusive(
+                "diarize_flush", busy="a stream is active on this model; "
+                                      "finish or drop it before diarize flush()"):
+            h = self._live_h()
+            _check(_lib.transcribe_diarize_stream_flush(h), "transcribe_diarize_stream_flush")
+            return DiarizeSession._copy_update(h)
+
+    def reset(self) -> None:
+        """End the stream and drop its pending audio. Idempotent, never
+        ``Busy``; a no-op once the session is closed or the stream replaced."""
+        sess = self._session
+        if sess._handle is None:
+            return
+        with sess._model._exclusive("diarize_reset"):
+            if sess._handle is not None and sess._stream_gen == self._gen:
+                _lib.transcribe_diarize_stream_reset(sess._handle)
+
+    def __enter__(self) -> "DiarizeStream":
+        return self
+
+    def __exit__(self, exc_type, *exc) -> None:
+        try:
+            self.reset()
+        except TranscribeError:
+            if exc_type is None:
+                raise
 
 
 class LangIdSession(_SessionBase):
@@ -2504,6 +2691,7 @@ def transcribe(
     pnc: Pnc = "default",
     itn: Itn = "default",
     diarize: Diarize = "default",
+    transcript_style: TranscriptStyle = "default",
     keep_special_tags: bool = False,
     spec_k_drafts: int = -1,
     family: FamilyExtension | None = None,
@@ -2525,6 +2713,7 @@ def transcribe(
     session_opts = dict(n_threads=n_threads, kv_type=kv_type, n_ctx=n_ctx)
     run_opts = dict(task=task, language=language, target_language=target_language,
                     timestamps=timestamps, pnc=pnc, itn=itn, diarize=diarize,
+                    transcript_style=transcript_style,
                     keep_special_tags=keep_special_tags,
                     spec_k_drafts=spec_k_drafts, family=family,
                     vocabulary=vocabulary, prompt=prompt, prefix=prefix)

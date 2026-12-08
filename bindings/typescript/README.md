@@ -42,12 +42,15 @@ for (const seg of result.segments) {
 model.dispose();
 ```
 
-### Punctuation, capitalization, and text normalization
+### Punctuation, capitalization, text normalization, and transcript style
 
 `pnc` and `itn` default to `"default"`, preserving each model family's shipped
 behavior. Probe `model.supports("pnc")` or `model.supports("itn")` before
-selecting `"off"`/`"on"`. Both options are available on single runs, batches,
-and streams.
+selecting `"off"`/`"on"`. `transcriptStyle` selects `"verbatim"` (keep fillers
+and repetitions) or `"clean"` (remove them) where
+`model.supports("transcript_style")`; elsewhere a non-default value logs a
+warning and the model's default output is returned. These options are
+available on single runs, batches, and streams.
 
 ```ts
 const result = await model.transcribe(pcm, { pnc: "off", itn: "on" });
@@ -131,8 +134,17 @@ const turns = await diarizer.run(pcm, {
 for (const t of turns) console.log(t.speakerId, t.t0Ms, t.t1Ms);
 ```
 
+When `diarizeInfo.supportsStreaming`, `await diarizer.stream({ family })`
+returns a `DiarizeStream`: each `feed(pcm)` resolves to every turn so far and
+`processedMs` (a turn ending there is still in progress), and `flush()` closes
+the open turns with the same result as `run` (`docs/diarize.md`). Use the
+`low_latency` preset for live use; the default is the model's offline
+operating point.
+
 `run` accepts a `signal`; cancelling throws `Aborted` (with no partial result).
-`diarizer.timings` reports the last run. Diarize runs wait on the same
+Stream `feed` / `flush` take a `signal` too (an abort ends the stream);
+`await using` resets it on scope exit. `diarizer.timings` reports the last run,
+stream begin, feed or flush. Diarize runs wait on the same
 model-wide lock as other compute calls (see below).
 
 ### Language ID (LANGID role)

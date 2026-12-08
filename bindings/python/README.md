@@ -31,13 +31,16 @@ pcm = np.asarray(audio, dtype=np.float32)   # 1-D, 16 kHz mono
 result = session.run(pcm)
 ```
 
-### Punctuation, capitalization, and text normalization
+### Punctuation, capitalization, text normalization, and transcript style
 
 Generic run controls use `"default"` to preserve each model family's shipped
 behavior. Models advertising `model.supports("pnc")` accept `pnc="off"` or
 `pnc="on"`; models advertising `model.supports("itn")` accept the equivalent
-`itn` values. The options are available on `run()`, `run_batch()`, `stream()`,
-and the one-shot `transcribe()` helper.
+`itn` values. Models advertising `model.supports("transcript_style")` accept
+`transcript_style="verbatim"` (keep fillers and repetitions) or `"clean"`
+(remove them). Elsewhere a non-default value logs a warning and the model's
+default output is returned. The options are available on `run()`,
+`run_batch()`, `stream()`, and the one-shot `transcribe()` helper.
 
 ```python
 result = session.run(pcm, pnc="off", itn="on")
@@ -86,6 +89,21 @@ with model.diarize_session() as diarizer:
         preset="very_high_latency"))
     for turn in turns:
         print(turn.speaker_id, turn.t0_ms, turn.t1_ms)
+```
+
+When `model.diarize_info.supports_streaming`, `stream()` returns a stream
+object (unlike VAD / turn, whose stream calls live on the session). Each
+`feed()` returns every turn so far and `processed_ms`; a turn ending there is
+still open. `flush()` equals `run()` on the same audio (`docs/diarize.md`).
+End it with `with`, `flush()` or `reset()`; dropping it does not.
+
+```python
+low = transcribe_cpp.SortformerDiarizeOptions(preset="low_latency")  # ~1 s behind
+with model.diarize_session() as diarizer, diarizer.stream(family=low) as stream:
+    for piece in microphone():                  # 16 kHz mono float32
+        update = stream.feed(piece)
+        live = [t for t in update.segments if t.t1_ms == update.processed_ms]
+    turns = stream.flush().segments
 ```
 
 ### Language ID

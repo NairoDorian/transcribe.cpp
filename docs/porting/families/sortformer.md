@@ -45,20 +45,6 @@ dependency of the Parakeet multitalker speaker-attributed ASR path
   - `diar_streaming_sortformer_4spk-v2.1` — this port (best meeting DER; multitalker's named dependency).
   - `streaming-4spk-v2` — architecturally identical, CC-BY-4.0. Deferred; add by dropping in weights once v2.1 is validated.
 
-### Diarization scope policy
-
-Sortformer is the repo's first diarization-only family. transcribe.cpp
-remains a transcription library; diarization-only models are in scope only
-when they (a) feed a transcription pipeline in-repo (here: the named
-`spk_supervision='diar'` dependency of parakeet multitalker speaker-
-attributed ASR), or (b) reuse an encoder family the repo already maintains
-(here: the NEST FastConformer is parakeet's ConformerEncoder, reused
-verbatim). A diarizer meeting neither clause (e.g. a pyannote
-segmentation+clustering port: new architecture, new dependency surface, no
-in-repo ASR consumer) is out of scope. Standalone diarization output is
-exposed because it falls out of the multitalker dependency for free, via
-the DIARIZE role (`include/transcribe/diarize.h`).
-
 ## Public API (diarize extension)
 
 Sortformer serves the DIARIZE role only (`include/transcribe/diarize.h`).
@@ -92,6 +78,11 @@ not in the public enum). An out-of-range preset or wrong-kind ext is
 rejected pre-clear (`DiarizeOps::run_validate`), preserving the previous
 result. Unit test: `tests/sortformer_diarize_unit.cpp`
 (`TRANSCRIBE_SORTFORMER_GGUF`-gated).
+
+Push-audio streaming (`docs/diarize.md`) drives the same chunk loop
+(`diar_stream_advance`) over a mel computed incrementally from the PCM
+(normalize=none makes frames independent); flush applies the end-of-audio
+geometry, so streamed `diar.probs` are byte-identical to a run on CPU and Metal.
 
 ## Quant policy (Stage 7)
 
@@ -155,6 +146,8 @@ Validation:
 # Tensor parity (offline enc.* + diar.preds_offline + streaming diar.probs):
 uv run scripts/validate.py all --family sortformer --backend cpu     # 6/6 green (single-chunk diar.probs)
 VALIDATE_SORTFORMER_PRESET=small uv run scripts/validate.py all --family sortformer  # multi-chunk FIFO+compress diagnostic
+# Stream stage: gate the diar.probs of a stream fed in 173 ms pieces.
+VALIDATE_SORTFORMER_PRESET=low_latency VALIDATE_SORTFORMER_STREAM_CHUNK_MS=173 uv run scripts/validate.py all --family sortformer
 
 # Acceptance (DER + JER, official protocol: forced-alignment RTTMs + dihard3 PP).
 uv run scripts/diar/ingest_ami.py --config ihm --split test               # audio + manual RTTMs

@@ -11,6 +11,9 @@ export type TimestampKind = "none" | "auto" | "segment" | "word" | "token";
 export type Pnc = "default" | "off" | "on";
 export type Itn = "default" | "off" | "on";
 export type Diarize = "default" | "off" | "on";
+/** "verbatim" keeps fillers and repetitions, "clean" removes them
+ *  ("transcript_style" feature). */
+export type TranscriptStyle = "default" | "verbatim" | "clean";
 export type Feature =
   | "initial_prompt"
   | "temperature_fallback"
@@ -22,7 +25,8 @@ export type Feature =
   | "vocabulary"
   | "context_prompt"
   | "instruct"
-  | "transcript_prefix";
+  | "transcript_prefix"
+  | "transcript_style";
 
 /** Mono float32 PCM at the model's native sample rate (16 kHz for v1). */
 export type PcmLike = Float32Array | number[] | ArrayBuffer | Buffer;
@@ -156,6 +160,9 @@ export interface ModelOptions {
    *  write a new file and rename it over the old one. The
    *  `TRANSCRIBE_NO_MMAP=1` environment variable forces true. */
   noMmap?: boolean;
+  /** Read only the GGUF header: info calls answer as after a full load;
+   *  opening a session throws InvalidArgument. Default false. */
+  metadataOnly?: boolean;
 }
 
 export interface SessionOptions {
@@ -178,6 +185,9 @@ export interface TranscribeOptions {
   itn?: Itn;
   /** Default "default" (speaker attribution off for every family). */
   diarize?: Diarize;
+  /** Verbatim or clean transcript ("transcript_style" feature; a non-default
+   *  value logs a warning elsewhere and the model's default is used). */
+  transcriptStyle?: TranscriptStyle;
   keepSpecialTags?: boolean;
   /** Speculative-decode draft count; -1 = family default. */
   specKDrafts?: number;
@@ -238,6 +248,8 @@ export interface StreamOptions {
   pnc?: Pnc;
   itn?: Itn;
   diarize?: Diarize;
+  /** Verbatim or clean transcript (see TranscribeOptions.transcriptStyle). */
+  transcriptStyle?: TranscriptStyle;
   keepSpecialTags?: boolean;
   commitPolicy?: CommitPolicy;
   stablePrefixAgreementN?: number;
@@ -291,6 +303,21 @@ export type SortformerPreset =
 export interface SortformerDiarizeOptions {
   preset?: SortformerPreset;
 }
+/** Nemotron-3-Diarization streaming operating point. Latency = chunk +
+ *  lookahead: "very_high_latency" 30.4 s (the offline point; also
+ *  "default"), "low_latency" 1.04 s, "very_low_latency" 0.64 s,
+ *  "ultra_low_latency" 0.32 s. Smaller chunks cost more compute. */
+export type Nemotron3DiarPreset =
+  | "default"
+  | "very_high_latency"
+  | "low_latency"
+  | "very_low_latency"
+  | "ultra_low_latency";
+/** Nemotron-3-Diarization options for {@link DiarizeOptions.family}
+ *  (diarize_run slot). */
+export interface Nemotron3DiarDiarizeOptions {
+  preset?: Nemotron3DiarPreset;
+}
 
 export type FamilyExtension =
   | ({ kind: "whisper" } & WhisperRunOptions)
@@ -298,7 +325,8 @@ export type FamilyExtension =
   | ({ kind: "parakeet" } & ParakeetStreamOptions)
   | ({ kind: "parakeet_buffered" } & ParakeetBufferedStreamOptions)
   | ({ kind: "voxtral" } & VoxtralRealtimeStreamOptions)
-  | ({ kind: "sortformer_diarize" } & SortformerDiarizeOptions);
+  | ({ kind: "sortformer_diarize" } & SortformerDiarizeOptions)
+  | ({ kind: "nemotron3_diar_diarize" } & Nemotron3DiarDiarizeOptions);
 
 // ---- roles -----------------------------------------------------------------
 
@@ -313,6 +341,8 @@ export interface DiarizeInfo {
   sampleRate: number;
   /** Speaker ids are in [1, maxSpeakers]. */
   maxSpeakers: number;
+  /** DiarizeSession.stream() is available. */
+  supportsStreaming: boolean;
 }
 
 export interface DiarizeSessionOptions {
@@ -325,6 +355,20 @@ export interface DiarizeOptions {
   signal?: AbortSignal;
   /** A diarize_run-slot family extension (e.g. sortformer_diarize). */
   family?: FamilyExtension;
+}
+
+export interface DiarizeFeedOptions {
+  /** Cancel the call cooperatively. */
+  signal?: AbortSignal;
+}
+
+/**
+ * Every turn since a diarization stream began. A turn with t1Ms === processedMs
+ * is still open; the rest are final. After flush all are closed and equal a run.
+ */
+export interface DiarizeUpdate {
+  segments: SpeakerSegment[];
+  processedMs: number;
 }
 
 export interface LangIdInfo {

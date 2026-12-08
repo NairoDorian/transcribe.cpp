@@ -13,7 +13,7 @@ import ctypes as _c
 # Stable digest of the ABI surface below (structs, enums, macros, layout,
 # prototypes). A native provider package echoes this back so the API
 # package can reject an ABI-mismatched provider before dlopen.
-PUBLIC_HEADER_HASH = "b1b8014fc034dea3"
+PUBLIC_HEADER_HASH = "ce41950edb6be101"
 
 # === enum constants ===
 TRANSCRIBE_OK = 0
@@ -71,6 +71,7 @@ TRANSCRIBE_ABI_TURN_INFO = 29
 TRANSCRIBE_ABI_TURN_SESSION_PARAMS = 30
 TRANSCRIBE_ABI_TURN_PARAMS = 31
 TRANSCRIBE_ABI_TURN_RESULT = 32
+TRANSCRIBE_ABI_DIARIZE_RESULT = 33
 TRANSCRIBE_LOG_LEVEL_NONE = 0
 TRANSCRIBE_LOG_LEVEL_INFO = 1
 TRANSCRIBE_LOG_LEVEL_WARN = 2
@@ -99,6 +100,9 @@ TRANSCRIBE_ITN_MODE_ON = 2
 TRANSCRIBE_DIARIZE_MODE_DEFAULT = 0
 TRANSCRIBE_DIARIZE_MODE_OFF = 1
 TRANSCRIBE_DIARIZE_MODE_ON = 2
+TRANSCRIBE_TRANSCRIPT_STYLE_DEFAULT = 0
+TRANSCRIBE_TRANSCRIPT_STYLE_VERBATIM = 1
+TRANSCRIBE_TRANSCRIPT_STYLE_CLEAN = 2
 TRANSCRIBE_EXT_SLOT_RUN = 0
 TRANSCRIBE_EXT_SLOT_STREAM = 1
 TRANSCRIBE_EXT_SLOT_DIARIZE_RUN = 2
@@ -129,7 +133,8 @@ TRANSCRIBE_FEATURE_VOCABULARY = 7
 TRANSCRIBE_FEATURE_CONTEXT_PROMPT = 8
 TRANSCRIBE_FEATURE_INSTRUCT = 9
 TRANSCRIBE_FEATURE_TRANSCRIPT_PREFIX = 10
-TRANSCRIBE_FEATURE_LANGUAGE_ALLOWLIST = 11
+TRANSCRIBE_FEATURE_TRANSCRIPT_STYLE = 11
+TRANSCRIBE_FEATURE_LANGUAGE_ALLOWLIST = 12
 TRANSCRIBE_STREAM_IDLE = 0
 TRANSCRIBE_STREAM_ACTIVE = 1
 TRANSCRIBE_STREAM_FINISHED = 2
@@ -137,6 +142,11 @@ TRANSCRIBE_STREAM_FAILED = 3
 TRANSCRIBE_STREAM_COMMIT_AUTO = 0
 TRANSCRIBE_STREAM_COMMIT_ON_FINALIZE = 1
 TRANSCRIBE_STREAM_COMMIT_STABLE_PREFIX = 2
+TRANSCRIBE_NEMOTRON3_DIAR_PRESET_DEFAULT = 0
+TRANSCRIBE_NEMOTRON3_DIAR_PRESET_VERY_HIGH_LATENCY = 1
+TRANSCRIBE_NEMOTRON3_DIAR_PRESET_LOW_LATENCY = 2
+TRANSCRIBE_NEMOTRON3_DIAR_PRESET_VERY_LOW_LATENCY = 3
+TRANSCRIBE_NEMOTRON3_DIAR_PRESET_ULTRA_LOW_LATENCY = 4
 TRANSCRIBE_SORTFORMER_PRESET_DEFAULT = 0
 TRANSCRIBE_SORTFORMER_PRESET_VERY_HIGH_LATENCY = 1
 TRANSCRIBE_SORTFORMER_PRESET_HIGH_LATENCY = 2
@@ -156,6 +166,7 @@ TRANSCRIBE_DENOISE_FRAME_SAMPLES = 480
 TRANSCRIBE_DENOISE_MAX_GRACE_MS = 5000
 TRANSCRIBE_DENOISE_SAMPLE_RATE = 48000
 TRANSCRIBE_EXT_KIND_MOONSHINE_STREAMING_STREAM = 1414746957
+TRANSCRIBE_EXT_KIND_NEMOTRON3_DIAR_DIARIZE = 1145320270
 TRANSCRIBE_EXT_KIND_PARAKEET_BUFFERED_STREAM = 1396853584
 TRANSCRIBE_EXT_KIND_PARAKEET_STREAM = 1414744912
 TRANSCRIBE_EXT_KIND_R2T2_STREAM = 844378706
@@ -210,6 +221,8 @@ class transcribe_diarize_session_params(_c.Structure):
     pass
 class transcribe_diarize_params(_c.Structure):
     pass
+class transcribe_diarize_result(_c.Structure):
+    pass
 class transcribe_langid_info(_c.Structure):
     pass
 class transcribe_langid_session_params(_c.Structure):
@@ -221,6 +234,8 @@ class transcribe_langid_result(_c.Structure):
 class transcribe_langid_candidate(_c.Structure):
     pass
 class transcribe_moonshine_streaming_stream_ext(_c.Structure):
+    pass
+class transcribe_nemotron3_diar_diarize_ext(_c.Structure):
     pass
 class transcribe_parakeet_stream_ext(_c.Structure):
     pass
@@ -258,9 +273,9 @@ class transcribe_whisper_chunk_trace(_c.Structure):
 transcribe_ext._fields_ = [("size", _c.c_uint64), ("kind", _c.c_uint32)]
 transcribe_backend_init_params._fields_ = [("struct_size", _c.c_uint64), ("artifact_dir", _c.c_char_p), ("allowed_backends", _c.c_uint32)]
 transcribe_device_info._fields_ = [("struct_size", _c.c_uint64), ("name", _c.c_char_p), ("description", _c.c_char_p), ("kind", _c.c_char_p), ("device_id", _c.c_char_p), ("memory_total", _c.c_uint64), ("memory_free", _c.c_uint64), ("device_type", _c.c_int), ("device_uuid", _c.c_char_p)]
-transcribe_model_load_params._fields_ = [("struct_size", _c.c_uint64), ("backend", _c.c_int), ("device", _c.c_void_p), ("no_mmap", _c.c_bool)]
+transcribe_model_load_params._fields_ = [("struct_size", _c.c_uint64), ("backend", _c.c_int), ("device", _c.c_void_p), ("no_mmap", _c.c_bool), ("metadata_only", _c.c_bool)]
 transcribe_session_params._fields_ = [("struct_size", _c.c_uint64), ("n_threads", _c.c_int), ("kv_type", _c.c_int), ("n_ctx", _c.c_int32)]
-transcribe_run_params._fields_ = [("struct_size", _c.c_uint64), ("task", _c.c_int), ("timestamps", _c.c_int), ("pnc", _c.c_int), ("itn", _c.c_int), ("diarize", _c.c_int), ("language", _c.c_char_p), ("target_language", _c.c_char_p), ("keep_special_tags", _c.c_bool), ("family", _c.POINTER(transcribe_ext)), ("spec_k_drafts", _c.c_int32), ("vocabulary", _c.POINTER(_c.c_char_p)), ("n_vocabulary", _c.c_int32), ("prompt", _c.c_char_p), ("prefix", _c.c_char_p), ("n_allowed_languages", _c.c_int32), ("allowed_languages", _c.POINTER(_c.c_char_p)), ("allowlist_letters", _c.c_int)]
+transcribe_run_params._fields_ = [("struct_size", _c.c_uint64), ("task", _c.c_int), ("timestamps", _c.c_int), ("pnc", _c.c_int), ("itn", _c.c_int), ("diarize", _c.c_int), ("language", _c.c_char_p), ("target_language", _c.c_char_p), ("keep_special_tags", _c.c_bool), ("family", _c.POINTER(transcribe_ext)), ("spec_k_drafts", _c.c_int32), ("vocabulary", _c.POINTER(_c.c_char_p)), ("n_vocabulary", _c.c_int32), ("prompt", _c.c_char_p), ("prefix", _c.c_char_p), ("transcript_style", _c.c_int), ("n_allowed_languages", _c.c_int32), ("allowed_languages", _c.POINTER(_c.c_char_p)), ("allowlist_letters", _c.c_int)]
 transcribe_capabilities._fields_ = [("struct_size", _c.c_uint64), ("native_sample_rate", _c.c_int32), ("n_languages", _c.c_int), ("languages", _c.POINTER(_c.c_char_p)), ("max_timestamp_kind", _c.c_int), ("supports_language_detect", _c.c_bool), ("supports_translate", _c.c_bool), ("supports_streaming", _c.c_bool), ("supports_spec_decode", _c.c_bool), ("max_audio_ms", _c.c_int64), ("n_translate_target_languages", _c.c_int), ("translate_target_languages", _c.POINTER(_c.c_char_p))]
 transcribe_session_limits._fields_ = [("struct_size", _c.c_uint64), ("effective_n_ctx", _c.c_int32), ("effective_max_audio_ms", _c.c_int64), ("max_kv_bytes", _c.c_int64)]
 transcribe_stream_params._fields_ = [("struct_size", _c.c_uint64), ("family", _c.POINTER(transcribe_ext)), ("commit_policy", _c.c_int), ("stable_prefix_agreement_n", _c.c_uint32), ("enable_vad", _c.c_bool), ("vad_threshold", _c.c_float), ("vad_prefill_ms", _c.c_uint32), ("vad_hangover_ms", _c.c_uint32)]
@@ -275,15 +290,17 @@ transcribe_segment._fields_ = [("struct_size", _c.c_uint64), ("t0_ms", _c.c_int6
 transcribe_word._fields_ = [("struct_size", _c.c_uint64), ("t0_ms", _c.c_int64), ("t1_ms", _c.c_int64), ("seg_index", _c.c_int), ("first_token", _c.c_int), ("n_tokens", _c.c_int), ("text", _c.c_char_p)]
 transcribe_token._fields_ = [("struct_size", _c.c_uint64), ("id", _c.c_int), ("p", _c.c_float), ("t0_ms", _c.c_int64), ("t1_ms", _c.c_int64), ("seg_index", _c.c_int), ("word_index", _c.c_int), ("text", _c.c_char_p)]
 transcribe_speaker_segment._fields_ = [("struct_size", _c.c_uint64), ("t0_ms", _c.c_int64), ("t1_ms", _c.c_int64), ("speaker_id", _c.c_int32), ("p", _c.c_float)]
-transcribe_diarize_info._fields_ = [("struct_size", _c.c_uint64), ("sample_rate", _c.c_int32), ("max_speakers", _c.c_int32)]
+transcribe_diarize_info._fields_ = [("struct_size", _c.c_uint64), ("sample_rate", _c.c_int32), ("max_speakers", _c.c_int32), ("supports_streaming", _c.c_bool)]
 transcribe_diarize_session_params._fields_ = [("struct_size", _c.c_uint64), ("n_threads", _c.c_int32)]
 transcribe_diarize_params._fields_ = [("struct_size", _c.c_uint64), ("family", _c.POINTER(transcribe_ext))]
+transcribe_diarize_result._fields_ = [("struct_size", _c.c_uint64), ("processed_ms", _c.c_int64), ("n_segments", _c.c_int32)]
 transcribe_langid_info._fields_ = [("struct_size", _c.c_uint64), ("sample_rate", _c.c_int32), ("n_labels", _c.c_int32), ("min_audio_ms", _c.c_int32), ("max_audio_ms", _c.c_int32)]
 transcribe_langid_session_params._fields_ = [("struct_size", _c.c_uint64), ("n_threads", _c.c_int32)]
 transcribe_langid_params._fields_ = [("struct_size", _c.c_uint64), ("allowed", _c.POINTER(_c.c_char_p)), ("n_allowed", _c.c_int32)]
 transcribe_langid_result._fields_ = [("struct_size", _c.c_uint64), ("n_candidates", _c.c_int32), ("allowed_mass", _c.c_float)]
 transcribe_langid_candidate._fields_ = [("struct_size", _c.c_uint64), ("index", _c.c_int32), ("code", _c.c_char_p), ("name", _c.c_char_p), ("p", _c.c_float), ("logit", _c.c_float)]
 transcribe_moonshine_streaming_stream_ext._fields_ = [("ext", transcribe_ext), ("min_decode_interval_ms", _c.c_int32)]
+transcribe_nemotron3_diar_diarize_ext._fields_ = [("ext", transcribe_ext), ("preset", _c.c_int)]
 transcribe_parakeet_stream_ext._fields_ = [("ext", transcribe_ext), ("att_context_right", _c.c_int32)]
 transcribe_parakeet_buffered_stream_ext._fields_ = [("ext", transcribe_ext), ("left_ms", _c.c_int32), ("chunk_ms", _c.c_int32), ("right_ms", _c.c_int32)]
 transcribe_r2t2_stream_ext._fields_ = [("ext", transcribe_ext), ("chunk_size_ms", _c.c_uint32)]
@@ -323,6 +340,7 @@ ABI_STRUCT_IDS = {
     'transcribe_diarize_info': 16,
     'transcribe_diarize_session_params': 17,
     'transcribe_diarize_params': 18,
+    'transcribe_diarize_result': 33,
     'transcribe_langid_info': 19,
     'transcribe_langid_session_params': 20,
     'transcribe_langid_params': 21,
@@ -344,9 +362,9 @@ STRUCT_LAYOUT = {
     'transcribe_ext': {'size': 16, 'align': 8, 'offsets': {'size': 0, 'kind': 8}},
     'transcribe_backend_init_params': {'size': 24, 'align': 8, 'offsets': {'struct_size': 0, 'artifact_dir': 8, 'allowed_backends': 16}},
     'transcribe_device_info': {'size': 72, 'align': 8, 'offsets': {'struct_size': 0, 'name': 8, 'description': 16, 'kind': 24, 'device_id': 32, 'memory_total': 40, 'memory_free': 48, 'device_type': 56, 'device_uuid': 64}},
-    'transcribe_model_load_params': {'size': 32, 'align': 8, 'offsets': {'struct_size': 0, 'backend': 8, 'device': 16, 'no_mmap': 24}},
+    'transcribe_model_load_params': {'size': 32, 'align': 8, 'offsets': {'struct_size': 0, 'backend': 8, 'device': 16, 'no_mmap': 24, 'metadata_only': 25}},
     'transcribe_session_params': {'size': 24, 'align': 8, 'offsets': {'struct_size': 0, 'n_threads': 8, 'kv_type': 12, 'n_ctx': 16}},
-    'transcribe_run_params': {'size': 128, 'align': 8, 'offsets': {'struct_size': 0, 'task': 8, 'timestamps': 12, 'pnc': 16, 'itn': 20, 'diarize': 24, 'language': 32, 'target_language': 40, 'keep_special_tags': 48, 'family': 56, 'spec_k_drafts': 64, 'vocabulary': 72, 'n_vocabulary': 80, 'prompt': 88, 'prefix': 96, 'n_allowed_languages': 104, 'allowed_languages': 112, 'allowlist_letters': 120}},
+    'transcribe_run_params': {'size': 128, 'align': 8, 'offsets': {'struct_size': 0, 'task': 8, 'timestamps': 12, 'pnc': 16, 'itn': 20, 'diarize': 24, 'language': 32, 'target_language': 40, 'keep_special_tags': 48, 'family': 56, 'spec_k_drafts': 64, 'vocabulary': 72, 'n_vocabulary': 80, 'prompt': 88, 'prefix': 96, 'transcript_style': 104, 'n_allowed_languages': 108, 'allowed_languages': 112, 'allowlist_letters': 120}},
     'transcribe_capabilities': {'size': 56, 'align': 8, 'offsets': {'struct_size': 0, 'native_sample_rate': 8, 'n_languages': 12, 'languages': 16, 'max_timestamp_kind': 24, 'supports_language_detect': 28, 'supports_translate': 29, 'supports_streaming': 30, 'supports_spec_decode': 31, 'max_audio_ms': 32, 'n_translate_target_languages': 40, 'translate_target_languages': 48}},
     'transcribe_session_limits': {'size': 32, 'align': 8, 'offsets': {'struct_size': 0, 'effective_n_ctx': 8, 'effective_max_audio_ms': 16, 'max_kv_bytes': 24}},
     'transcribe_stream_params': {'size': 40, 'align': 8, 'offsets': {'struct_size': 0, 'family': 8, 'commit_policy': 16, 'stable_prefix_agreement_n': 20, 'enable_vad': 24, 'vad_threshold': 28, 'vad_prefill_ms': 32, 'vad_hangover_ms': 36}},
@@ -361,15 +379,17 @@ STRUCT_LAYOUT = {
     'transcribe_word': {'size': 48, 'align': 8, 'offsets': {'struct_size': 0, 't0_ms': 8, 't1_ms': 16, 'seg_index': 24, 'first_token': 28, 'n_tokens': 32, 'text': 40}},
     'transcribe_token': {'size': 48, 'align': 8, 'offsets': {'struct_size': 0, 'id': 8, 'p': 12, 't0_ms': 16, 't1_ms': 24, 'seg_index': 32, 'word_index': 36, 'text': 40}},
     'transcribe_speaker_segment': {'size': 32, 'align': 8, 'offsets': {'struct_size': 0, 't0_ms': 8, 't1_ms': 16, 'speaker_id': 24, 'p': 28}},
-    'transcribe_diarize_info': {'size': 16, 'align': 8, 'offsets': {'struct_size': 0, 'sample_rate': 8, 'max_speakers': 12}},
+    'transcribe_diarize_info': {'size': 24, 'align': 8, 'offsets': {'struct_size': 0, 'sample_rate': 8, 'max_speakers': 12, 'supports_streaming': 16}},
     'transcribe_diarize_session_params': {'size': 16, 'align': 8, 'offsets': {'struct_size': 0, 'n_threads': 8}},
     'transcribe_diarize_params': {'size': 16, 'align': 8, 'offsets': {'struct_size': 0, 'family': 8}},
+    'transcribe_diarize_result': {'size': 24, 'align': 8, 'offsets': {'struct_size': 0, 'processed_ms': 8, 'n_segments': 16}},
     'transcribe_langid_info': {'size': 24, 'align': 8, 'offsets': {'struct_size': 0, 'sample_rate': 8, 'n_labels': 12, 'min_audio_ms': 16, 'max_audio_ms': 20}},
     'transcribe_langid_session_params': {'size': 16, 'align': 8, 'offsets': {'struct_size': 0, 'n_threads': 8}},
     'transcribe_langid_params': {'size': 24, 'align': 8, 'offsets': {'struct_size': 0, 'allowed': 8, 'n_allowed': 16}},
     'transcribe_langid_result': {'size': 16, 'align': 8, 'offsets': {'struct_size': 0, 'n_candidates': 8, 'allowed_mass': 12}},
     'transcribe_langid_candidate': {'size': 40, 'align': 8, 'offsets': {'struct_size': 0, 'index': 8, 'code': 16, 'name': 24, 'p': 32, 'logit': 36}},
     'transcribe_moonshine_streaming_stream_ext': {'size': 24, 'align': 8, 'offsets': {'ext': 0, 'min_decode_interval_ms': 16}},
+    'transcribe_nemotron3_diar_diarize_ext': {'size': 24, 'align': 8, 'offsets': {'ext': 0, 'preset': 16}},
     'transcribe_parakeet_stream_ext': {'size': 24, 'align': 8, 'offsets': {'ext': 0, 'att_context_right': 16}},
     'transcribe_parakeet_buffered_stream_ext': {'size': 32, 'align': 8, 'offsets': {'ext': 0, 'left_ms': 16, 'chunk_ms': 20, 'right_ms': 24}},
     'transcribe_r2t2_stream_ext': {'size': 24, 'align': 8, 'offsets': {'ext': 0, 'chunk_size_ms': 16}},
@@ -463,6 +483,8 @@ def configure(lib):
     lib.transcribe_device_info_init.argtypes = [_c.POINTER(transcribe_device_info)]
     lib.transcribe_diarize_get_info.restype = _c.c_int
     lib.transcribe_diarize_get_info.argtypes = [_c.c_void_p, _c.POINTER(transcribe_diarize_info)]
+    lib.transcribe_diarize_get_result.restype = _c.c_int
+    lib.transcribe_diarize_get_result.argtypes = [_c.c_void_p, _c.POINTER(transcribe_diarize_result)]
     lib.transcribe_diarize_get_segment.restype = _c.c_int
     lib.transcribe_diarize_get_segment.argtypes = [_c.c_void_p, _c.c_int, _c.POINTER(transcribe_speaker_segment)]
     lib.transcribe_diarize_get_timings.restype = _c.c_int
@@ -473,6 +495,8 @@ def configure(lib):
     lib.transcribe_diarize_n_segments.argtypes = [_c.c_void_p]
     lib.transcribe_diarize_params_init.restype = None
     lib.transcribe_diarize_params_init.argtypes = [_c.POINTER(transcribe_diarize_params)]
+    lib.transcribe_diarize_result_init.restype = None
+    lib.transcribe_diarize_result_init.argtypes = [_c.POINTER(transcribe_diarize_result)]
     lib.transcribe_diarize_run.restype = _c.c_int
     lib.transcribe_diarize_run.argtypes = [_c.c_void_p, _c.POINTER(_c.c_float), _c.c_int, _c.POINTER(transcribe_diarize_params)]
     lib.transcribe_diarize_session_free.restype = None
@@ -483,6 +507,14 @@ def configure(lib):
     lib.transcribe_diarize_session_params_init.argtypes = [_c.POINTER(transcribe_diarize_session_params)]
     lib.transcribe_diarize_set_abort_callback.restype = None
     lib.transcribe_diarize_set_abort_callback.argtypes = [_c.c_void_p, _c.CFUNCTYPE(_c.c_bool, _c.c_void_p), _c.c_void_p]
+    lib.transcribe_diarize_stream_begin.restype = _c.c_int
+    lib.transcribe_diarize_stream_begin.argtypes = [_c.c_void_p, _c.POINTER(transcribe_diarize_params)]
+    lib.transcribe_diarize_stream_feed.restype = _c.c_int
+    lib.transcribe_diarize_stream_feed.argtypes = [_c.c_void_p, _c.POINTER(_c.c_float), _c.c_int]
+    lib.transcribe_diarize_stream_flush.restype = _c.c_int
+    lib.transcribe_diarize_stream_flush.argtypes = [_c.c_void_p]
+    lib.transcribe_diarize_stream_reset.restype = None
+    lib.transcribe_diarize_stream_reset.argtypes = [_c.c_void_p]
     lib.transcribe_ext_check.restype = _c.c_int
     lib.transcribe_ext_check.argtypes = [_c.POINTER(transcribe_ext), _c.c_uint32, _c.c_uint64]
     lib.transcribe_full_text.restype = _c.c_char_p
@@ -579,6 +611,8 @@ def configure(lib):
     lib.transcribe_n_tokens.argtypes = [_c.c_void_p]
     lib.transcribe_n_words.restype = _c.c_int
     lib.transcribe_n_words.argtypes = [_c.c_void_p]
+    lib.transcribe_nemotron3_diar_diarize_ext_init.restype = None
+    lib.transcribe_nemotron3_diar_diarize_ext_init.argtypes = [_c.POINTER(transcribe_nemotron3_diar_diarize_ext)]
     lib.transcribe_open.restype = _c.c_int
     lib.transcribe_open.argtypes = [_c.c_char_p, _c.POINTER(transcribe_model_load_params), _c.POINTER(transcribe_session_params), _c.POINTER(_c.c_void_p)]
     lib.transcribe_parakeet_buffered_stream_ext_init.restype = None

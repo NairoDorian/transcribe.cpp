@@ -9,6 +9,7 @@
 #include "transcribe-abi.h"
 #include "transcribe.h"
 #include "transcribe/moonshine_streaming.h"
+#include "transcribe/nemotron3_diar.h"
 #include "transcribe/parakeet.h"
 #include "transcribe/r2t2.h"
 #include "transcribe/sortformer.h"
@@ -144,6 +145,22 @@ TRANSCRIBE_API void transcribe_sortformer_diarize_ext_init(struct transcribe_sor
     p->ext.size = sizeof(*p);
     p->ext.kind = TRANSCRIBE_EXT_KIND_SORTFORMER_DIARIZE;
     p->preset   = TRANSCRIBE_SORTFORMER_PRESET_DEFAULT;
+}
+
+}  // extern "C"
+#endif
+
+#if !defined(TRANSCRIBE_ENABLE_ARCH_NEMOTRON3_DIAR)
+extern "C" {
+
+TRANSCRIBE_API void transcribe_nemotron3_diar_diarize_ext_init(struct transcribe_nemotron3_diar_diarize_ext * p) {
+    if (p == nullptr) {
+        return;
+    }
+    std::memset(p, 0, sizeof(*p));
+    p->ext.size = sizeof(*p);
+    p->ext.kind = TRANSCRIBE_EXT_KIND_NEMOTRON3_DIAR_DIARIZE;
+    p->preset   = TRANSCRIBE_NEMOTRON3_DIAR_PRESET_DEFAULT;
 }
 
 }  // extern "C"

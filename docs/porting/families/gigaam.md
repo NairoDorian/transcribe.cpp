@@ -11,12 +11,28 @@ pretraining checkpoint) intentionally out of scope.
 C++ change; WER, benchmarks, and publication are not done. See
 [GigaAM Multilingual Large CTC](#gigaam-multilingual-large-ctc).
 
+`gigaam-v4-e2e-rnnt` (ai-sage/GigaAM-v4) adds the Zapformer encoder to the
+runtime. It converts and validates at F32, WER and speed are measured for
+every published quant, and it ships as `handy-computer/gigaam-v4-e2e-rnnt-gguf`
+([model page](../../models/gigaam-v4-e2e-rnnt.md)). See
+[GigaAM-v4 E2E RNN-T](#gigaam-v4-e2e-rnnt).
+
+`gigaam-multilingual-v2-e2e-rnnt` (ai-sage/GigaAM-Multilingual-v2) adds
+language conditioning (FiLM and late fusion) and the SwishR/SwishL
+activations to the Zapformer runtime. It converts and validates at F32, WER
+and speed are measured for every published quant, and it ships as
+`handy-computer/gigaam-multilingual-v2-e2e-rnnt-gguf`
+([model page](../../models/gigaam-multilingual-v2-e2e-rnnt.md)). See
+[Multilingual-v2 E2E RNN-T](#multilingual-v2-e2e-rnn-t).
+
 ## Identity
 
 - Family key: `gigaam`
 - Upstream architecture string: `gigaam` (HF `model_type`); paper name "GigaAM" (Sber/ai-sage, InterSpeech 2025, arXiv:2506.01192)
 - Hugging Face repo: `ai-sage/GigaAM-v3` (five sibling branches upstream; four ported)
 - Also converted, not yet published: `gigaam-multilingual-large-ctc` from `ai-sage/GigaAM-Multilingual`, see [GigaAM Multilingual Large CTC](#gigaam-multilingual-large-ctc)
+- Also ported and published: `gigaam-v4-e2e-rnnt` from `ai-sage/GigaAM-v4`, see [GigaAM-v4 E2E RNN-T](#gigaam-v4-e2e-rnnt)
+- Also ported and published: `gigaam-multilingual-v2-e2e-rnnt` from `ai-sage/GigaAM-Multilingual-v2`, see [Multilingual-v2 E2E RNN-T](#multilingual-v2-e2e-rnn-t)
 - License: MIT
 - v3 variants in scope (one HF branch each):
 
@@ -324,3 +340,328 @@ runs the reference side.
 
 `TRANSCRIBE_GIGAAM_GGUF=<gguf> ctest --test-dir build -R gigaam` passes
 with the F32, F16, and Q8_0 GGUFs of this variant.
+
+## GigaAM-v4 E2E RNN-T
+
+Variant `gigaam-v4-e2e-rnnt` is the `e2e` head of
+[`ai-sage/GigaAM-v4`](https://huggingface.co/ai-sage/GigaAM-v4), pinned at
+commit `180301a192bb45bc2b2ca122e0d4aab24ffe7a96` (`main`; the `rnnt`
+branch holds the same files). Languages: ru, en. Output is cased and
+punctuated. Offline only.
+
+v4 replaces the v3 Conformer with a Zapformer encoder:
+
+- Frontend: three 2D convs and a ConvNeXt block, 4x subsampling.
+- Three stages of 4, 11 and 4 layers at 768, 1024 and 768 dims. Stage `s`
+  is `encoder.encoders[s]` (a `ZapformerStack`) in `modeling_gigaam.py`.
+  The middle stage runs at half the frame rate on frame pairs.
+- Each layer: feed-forward, RoPE attention, a convolution module (not in
+  the middle stage), a second feed-forward, and an RmsNorm. Each stage
+  mixes its layers' outputs through learned `residual_scales`.
+- The RNN-T head and the mel frontend have the v3 shape.
+
+The checkpoint also has a `raw` head (lowercase, no punctuation).
+`convert-gigaam-v4.py --head raw` writes it, but it is not validated.
+
+| Item | Path |
+|---|---|
+| Intake | `reports/porting/gigaam/gigaam-v4-e2e-rnnt/intake.json` |
+| Porting log | `reports/porting/gigaam/gigaam-v4-e2e-rnnt/_porting-log.md` |
+| Golden manifest | `tests/golden/gigaam/gigaam-v4-e2e-rnnt.manifest.json` |
+| Tolerances | `tests/tolerances/gigaam-v4.json` |
+| Pin and reference loader | `scripts/lib/gigaam_v4_hf.py` |
+| Converter | `scripts/convert-gigaam-v4.py` |
+| Reference dumper | `scripts/dump_reference_gigaam_v4_hf.py` |
+| Python env | `scripts/envs/gigaam-v4/` |
+| C++ | `src/arch/gigaam/encoder.cpp` (`build_zapformer_encoder_graph`), `weights.cpp` (`EncoderKind::Zapformer`) |
+| Smoke tests | `tests/gigaam_v4_e2e_smoke.cpp` (real model, `TRANSCRIBE_GIGAAM_V4_GGUF`); `tests/gigaam_smoke.cpp` (fixture loader, default build) |
+
+### Commands
+
+Conversion (writes `models/gigaam-v4-e2e-rnnt/gigaam-v4-e2e-rnnt-F32.gguf`,
+956411456 bytes, 348 tensors):
+
+```bash
+uv run --project scripts/envs/gigaam-v4 scripts/convert-gigaam-v4.py ai-sage/GigaAM-v4
+uv run scripts/quantize-all.py models/gigaam-v4-e2e-rnnt/gigaam-v4-e2e-rnnt-F32.gguf
+```
+
+The converter downloads the files it reads at the pinned commit into
+`$TRANSCRIBE_MODELS_DIR/GigaAM-v4@<commit>/` or the Hugging Face cache. It
+also accepts a local directory.
+
+Validation:
+
+```bash
+uv run scripts/preflight.py --family gigaam --variant gigaam-v4-e2e-rnnt --gate B
+uv run scripts/validate.py all --family gigaam --variant gigaam-v4-e2e-rnnt
+cmake -B build -DTRANSCRIBE_BUILD_REAL_MODEL_TESTS=ON && cmake --build build --target transcribe_gigaam_v4_e2e_smoke
+TRANSCRIBE_GIGAAM_V4_GGUF=$PWD/models/gigaam-v4-e2e-rnnt/gigaam-v4-e2e-rnnt-Q8_0.gguf \
+  ctest --test-dir build -R gigaam_v4 --no-tests=error --output-on-failure
+uv run scripts/test_gigaam_v4.py
+```
+
+The smoke test exists only with `-DTRANSCRIBE_BUILD_REAL_MODEL_TESTS=ON`;
+`--no-tests=error` makes a build without it fail. It runs on CPU, then on
+a GPU backend when one is available.
+
+### Reference
+
+The family's `gigaam` package pin (6e4b027c) has no Zapformer. The
+reference is the `modeling_gigaam.py` that the HF repo ships:
+`scripts/lib/gigaam_v4_hf.py` imports it from the pinned snapshot and
+builds `GigaAMDualASR` in F32 on CPU, without `trust_remote_code`. It runs
+in its own env, `scripts/envs/gigaam-v4`, so the v3 env does not change.
+
+Conversion notes:
+
+- The checkpoint stores the encoder in F16 and the heads in F32. The F32
+  GGUF holds exact upcasts, except the stage `proj` / `proj_out` weights,
+  which the converter multiplies by the OrthogonalLinear `weight_scale`.
+- Stage scalars (`input_scale`, `residual_scales`, the output RmsNorm scale
+  and eps) are GGUF KVs, so quantization does not round them.
+- The reference rotates by the checkpoint's F16 RoPE tables. C++ builds the
+  same tables at run time (F32 angles rounded through F16,
+  `fill_zapformer_rope_tables`). With exact F32 tables, `enc.out` drifts
+  5.7e-4 from the reference instead of 1.0e-5.
+- The quantizer keeps the stage `proj` / `proj_out` weights at Q8_0 in
+  Q5_K_M and Q4_K_M. In stages 0 and 2, `proj_out * proj` is close to the
+  identity and the stage subtracts its input through it; at Q4_K about 10%
+  of the input leaks through. Keeping them at Q8_0 moved FLEURS en Q4_K_M
+  from 5.66% to 5.26%.
+
+C++ dumps `enc.stage.<s>.out` for each stage, before frames are
+unstacked, so the shapes are `[T_pad / ds, ds * D]` on both sides.
+
+The converter and the loader accept only what the graph implements. The
+converter refuses, before reading tensors:
+
+- an activation other than SiLU, or a non-causal frontend;
+- limited-context attention or language conditioning;
+- `embed_dim` other than the first stage dim, a downsampling factor other
+  than 1 or the largest, or stages with different query head dims;
+- a config key `ZapformerEncoder` does not take, or a checkpoint tensor it
+  does not convert (other than the RoPE tables and the unselected head).
+
+The loader refuses the same geometry with `TRANSCRIBE_ERR_GGUF`. An unknown
+`stt.gigaam.encoder.type` fails with `gigaam: unsupported
+stt.gigaam.encoder.type=<value> (expected conformer or zapformer)`.
+
+### Capability Validation
+
+| Capability | Mode | Command / test | Expected observable | Status |
+|------------|------|----------------|---------------------|--------|
+| Transcribe (ru, en) | no language hint | `build/bin/transcribe-cli -m <gguf> <wav>` | transcript equal to the reference's | PASS on `samples/ru.wav`, `fleurs-ru.wav`, `ru-short.wav`, `fleurs-en.wav`, `jfk.wav`: exact for F32 through Q5_K_M on CPU and Metal; Q4_K_M differs by one comma on `ru-short` and on `fleurs-en`. Vulkan (Ryzen 4750U) matches CPU on F32 and Q8_0. |
+| Long-form (> 25 s, windowed) | no language hint | `transcribe_gigaam_v4_e2e_smoke` on `samples/dots.wav` (35.3 s) | transcript equal to the reference run with the same windows | PASS on F32, F16 and Q8_0, CPU and Metal. Window starts are rounded down to an even frame so the half-rate stage pairs the same frames as whole-clip inference. Without the rounding `dots` reads "future. You" for "future you". |
+| Batch | `transcribe_run_batch` | `transcribe_gigaam_v4_e2e_smoke` | each batch result equal to its single run | ACCEPTED GAP — serial (benchmarked no faster). Zapformer batches run the per-utterance loop. A packed-batch prototype was no faster on Metal (M1, 256 FLEURS clips: 23.8 s serial, 24.4 s length-sorted batch 8); it was faster only on CPU Q8_0 with length-sorted input. |
+| Raw head, streaming, translate, language detection | n/a | n/a | n/a | SKIP (not converted / not exposed). |
+| Word timestamps | n/a | n/a | n/a | ACCEPTED GAP, as for v3: token timestamps only. |
+
+Numerical validation at F32 on CPU, one thread, on `ru` (113 encoder
+frames, odd, so the padded tail is masked) and `fleurs-en` (264 frames) is
+within the tolerances with exact transcripts. The largest drift is at
+`enc.out`: 1.0e-5 on `ru`, 1.1e-5 on `fleurs-en`.
+
+### WER
+
+The reference row is the PyTorch module the dumper builds (F32, CPU,
+whole-clip greedy decode), from `scripts/wer/run_reference_gigaam_v4_hf.py`.
+C++ rows are CUDA (L40S, Modal): FLEURS test at batch 1, LibriSpeech
+test-clean at batch 8.
+
+| Run | FLEURS ru (775) | FLEURS en (647) | LibriSpeech test-clean (2620) |
+|---|---:|---:|---:|
+| PyTorch reference | 4.34% | 4.92% | 2.04% |
+| F32 | 4.34% | 4.92% | 2.05% |
+| F16 | 4.34% | 4.91% | 2.05% |
+| Q8_0 | 4.36% | 4.92% | 2.05% |
+| Q6_K | 4.40% | 4.94% | 2.04% |
+| Q5_K_M | 4.38% | 4.99% | 2.06% |
+| Q4_K_M | 4.48% | 5.26% | 2.10% |
+
+F32 is within the `reference + 0.01pp` gate on FLEURS. On LibriSpeech it
+is 6 words over the reference (+0.01pp): 24 of the 25 utterances that
+differ are longer than 25 s, where C++ decodes in windows and the
+reference decodes the whole clip. `gigaam-v3-e2e-rnnt` Q8_0 is 5.35% on
+FLEURS ru.
+
+## Multilingual-v2 E2E RNN-T
+
+`gigaam-multilingual-v2-e2e-rnnt` is the `e2e` head of
+[`ai-sage/GigaAM-Multilingual-v2`](https://huggingface.co/ai-sage/GigaAM-Multilingual-v2)
+at `c21483b5`, the head of the `rnnt` branch. `main` holds the same files.
+It transcribes 21 languages into cased, punctuated text: ru, en, kk, ky,
+uz, be, fr, es, ba, ka, hy, ro, tk, az, tg, de, it, nl, pl, pt and tt.
+Offline only. The C++ port started from
+[ai-babai's prototype](https://github.com/ai-babai/transcribe.cpp/commit/1219a29f22884c530162125e4183fabdaa37c205)
+and [kalpakprod's converter patch](https://github.com/handy-computer/transcribe.cpp/issues/279#issuecomment-7236155807)
+(#311).
+
+It is the v4 Zapformer graph with three additions:
+
+- Activations. The checkpoint sets no activation key, so
+  `ZapformerEncoder` uses its default: SwishR (`swish` in the GGUF), and
+  SwishL in the frontend ConvNeXt. v4 sets SiLU.
+- Language conditioning. A 32-row embedding table, 128 wide, holds the
+  default slot in row 0 and one row per language from row 1, in
+  `stt.gigaam.language.codes` order. FiLM projections scale and shift the
+  residual stream after global layers 3, 7, 11, 15, 19 and 23
+  (`stt.gigaam.language.film_layers`). A 2048-wide ReLU MLP then fuses the
+  final frames with the language embedding. The converter splits that
+  MLP's first projection, so the language term is added once per
+  utterance instead of being concatenated to every frame.
+- Decoding emits at most 3 tokens per encoder frame. The limit is
+  `stt.gigaam.rnnt.max_symbols`, from the checkpoint's
+  `max_symbols_per_step`. v4 GGUFs without the key keep 10.
+
+The encoder has three stages of 7, 12 and 6 layers at 1024, 1280 and 1024
+dims, the middle one at half the frame rate. With the head it has 776M
+parameters. The RNN-T vocabulary is 4026 SentencePiece pieces plus blank.
+The checkpoint's `raw` head and its streaming modes are not converted.
+
+| Item | Path |
+|---|---|
+| Intake | `reports/porting/gigaam/gigaam-multilingual-v2-e2e-rnnt/intake.json` |
+| Porting log | `reports/porting/gigaam/gigaam-multilingual-v2-e2e-rnnt/_porting-log.md` |
+| Golden manifest | `tests/golden/gigaam/gigaam-multilingual-v2-e2e-rnnt.manifest.json` |
+| Tolerances | `tests/tolerances/gigaam-multilingual-v2.json` |
+| Pin and reference loader | `scripts/lib/gigaam_v4_hf.py` (`MULTILINGUAL_REPO`, `MULTILINGUAL_REVISION`) |
+| Converter | `scripts/convert-gigaam-v4.py` |
+| Reference dumper | `scripts/dump_reference_gigaam_v4_hf.py --variant multilingual_v2_e2e_rnnt` |
+| WER reference runner | `scripts/wer/run_reference_gigaam_v4_hf.py --variant multilingual_v2_e2e_rnnt` |
+| Python env | `scripts/envs/gigaam-v4/` |
+| C++ | `src/arch/gigaam/encoder.cpp` (`zap_activation`, FiLM and fusion in `build_zapformer_encoder_graph`), `weights.cpp` (`read_language_conditioning`), `model.cpp` (language slot) |
+| Smoke tests | `tests/gigaam_multilingual_v2_smoke.cpp` (real model, `TRANSCRIBE_GIGAAM_MULTILINGUAL_V2_GGUF`), `tests/gigaam_smoke.cpp` (fixture loader, default build), `tests/quantize_policy_unit.cpp` (quant policy) |
+
+### Commands
+
+Conversion (writes
+`models/gigaam-multilingual-v2-e2e-rnnt/gigaam-multilingual-v2-e2e-rnnt-F32.gguf`,
+3104463040 bytes, 625 tensors):
+
+```bash
+uv run --project scripts/envs/gigaam-v4 scripts/convert-gigaam-v4.py ai-sage/GigaAM-Multilingual-v2
+uv run scripts/quantize-all.py models/gigaam-multilingual-v2-e2e-rnnt/gigaam-multilingual-v2-e2e-rnnt-F32.gguf
+```
+
+Validation:
+
+```bash
+variant=gigaam-multilingual-v2-e2e-rnnt
+uv run scripts/validate.py all --family gigaam --variant "$variant"
+cmake -B build -DTRANSCRIBE_BUILD_REAL_MODEL_TESTS=ON
+cmake --build build --target transcribe_gigaam_smoke transcribe_gigaam_multilingual_v2_smoke transcribe_quantize_policy_unit
+TRANSCRIBE_GIGAAM_MULTILINGUAL_V2_GGUF="$PWD/models/$variant/$variant-F32.gguf" \
+  ctest --test-dir build -R '^transcribe_(gigaam_smoke|gigaam_multilingual_v2_smoke|quantize_policy_unit)$' \
+  --no-tests=error --output-on-failure
+uv run scripts/test_gigaam_v4.py
+```
+
+WER reference. The runner decodes each clip whole, in F32 on CPU.
+`--language` picks the slot the same way the C++ hint does.
+
+```bash
+uv run --project scripts/envs/gigaam-v4 scripts/wer/run_reference_gigaam_v4_hf.py \
+  --variant multilingual_v2_e2e_rnnt --language kk \
+  --manifest samples/wer/fleurs-kk.manifest.jsonl \
+  --out reports/wer/gigaam-multilingual-v2-e2e-rnnt-REF.fleurs-kk.jsonl
+```
+
+### Reference
+
+The reference is `GigaAMDualASR` from the checkpoint's own
+`modeling_gigaam.py`, built in F32 on CPU by `scripts/lib/gigaam_v4_hf.py`
+from the pinned snapshot, in the v4 env. The dumper and the WER runner call
+the module's public forward, `model(wav, length, language=...)`, so FiLM
+and late fusion run exactly as upstream. The golden manifest has two cases.
+`ru` uses the Russian slot and `fleurs-en` the default slot, and between
+them they cover an odd and an even encoder length.
+
+Notes:
+
+- An explicit language uses its row index + 1. No hint and `auto` both
+  use row 0. An unknown code fails with
+  `TRANSCRIBE_ERR_UNSUPPORTED_LANGUAGE`, as the reference raises. There is
+  no language identification output.
+- The language embedding is a `get_rows` lookup that the loader reads as
+  F32, so the quantizer keeps `lang.embed.weight` at F32 in every preset
+  (16 KB). Before that rule, every quantized GGUF failed to load.
+  `tests/quantize_policy_unit.cpp` pins it. The FiLM and fusion
+  projections quantize like any other linear. Their 128-wide rows fall
+  back to Q8_0 in the K presets.
+- The converter refuses a language-conditioning config it does not
+  implement: another FiLM placement, another fusion, a default tag, or an
+  unknown-language policy other than raise. It also refuses a v4
+  checkpoint that carries conditioning. The loader refuses duplicate
+  codes, `auto` as a code, FiLM layers out of range, and an embedding
+  table without its metadata.
+
+### Capability Validation
+
+| Capability | Mode | Command / test | Expected observable | Status |
+|------------|------|----------------|---------------------|--------|
+| Transcribe, explicit language | `--language <code>` | `validate.py all` (`ru` case), `transcribe_gigaam_multilingual_v2_smoke`, WER below | transcript equal to the reference's | PASS. Exact on `ru` against the reference. FLEURS ru, en and kk at F32 are within the reference + 0.01pp gate. On ten samples (ru, en, de, es, fr, up to 35 s), F32 and F16 transcripts are identical on CPU and Metal (M1). On four of them F32 is identical on CPU and Vulkan (Ryzen 4750U). Q8_0 on Metal and Vulkan matches F32. Q8_0 on CPU changes the case of one word on `fleurs-en`, and Q6_K and smaller change a word or a comma on a few clips. |
+| Transcribe, default slot | no hint, or `auto` | `validate.py all` (`fleurs-en` case), smoke test (`auto` equals no hint) | transcript equal to the reference's | PASS. FLEURS Q8_0 with no hint is within 0.2pp of the hinted run on all 18 languages (table below). |
+| Unsupported language | `--language zz` | smoke test, `gigaam_smoke` fixture | `TRANSCRIBE_ERR_UNSUPPORTED_LANGUAGE` | PASS |
+| Long-form (> 25 s, windowed) | any | `samples/dots.wav` (35 s), `ru-long.wav`, LibriSpeech | every window uses the language slot, transcript as reference | PASS. LibriSpeech F32 is 1.95% against the reference's 1.94% on whole clips. |
+| Batch | `transcribe_run_batch` | `transcribe_gigaam_multilingual_v2_smoke` | each batch result equal to its single run | ACCEPTED GAP, serial as for v4. Zapformer batches run the per-utterance loop. |
+| Raw head, streaming, translate, language detection | n/a | n/a | n/a | SKIP (not converted or not exposed). |
+| Word timestamps | n/a | n/a | n/a | ACCEPTED GAP, as for v3 and v4: token timestamps only. |
+
+Numerical validation at F32 on CPU, one thread, is within the tolerances on
+both cases, with exact transcripts. The bounds cover Windows x64 and macOS
+arm64. arm64 drifts more, up to 2.5e-5 at `enc.out` (v4: 1.1e-5). The six
+extra layers and the fusion MLP after the output RmsNorm account for the
+difference.
+
+### WER
+
+The reference row is the PyTorch module (F32, CPU, whole-clip greedy
+decode) with the same language hint as the C++ rows. LibriSpeech uses
+`en`. C++ rows are CUDA (L40S, Modal), batch 8, at `d704775e`.
+
+| Run | FLEURS ru (775) | FLEURS en (647) | FLEURS kk (856) | LibriSpeech test-clean (2620) |
+|---|---:|---:|---:|---:|
+| PyTorch reference | 4.02% | 4.50% | 4.84% | 1.94% |
+| F32 | 4.02% | 4.49% | 4.81% | 1.95% |
+| F16 | 4.03% | 4.48% | 4.80% | 1.94% |
+| Q8_0 | 4.03% | 4.52% | 4.79% | 1.96% |
+| Q6_K | 4.01% | 4.48% | 4.82% | 1.99% |
+| Q5_K_M | 4.02% | 4.48% | 4.80% | 1.97% |
+| Q4_K_M | 4.01% | 4.51% | 4.79% | 1.97% |
+
+F32 is within the `reference + 0.01pp` gate everywhere. Every quant is
+within 0.05pp of F32. Unlike v4, Q4_K_M needs no tensors kept at a higher
+tier. For comparison, `gigaam-v4-e2e-rnnt` Q8_0 is 4.36% on FLEURS ru and
+4.92% on FLEURS en.
+
+FLEURS Q8_0 with the language hint (the published rows) and without it:
+
+| Lang | Hint | No hint | Lang | Hint | No hint |
+|---|---:|---:|---|---:|---:|
+| ru | 4.03% | 3.89% | ka | 6.51% | 6.44% |
+| en | 4.52% | 4.57% | hy | 4.50% | 4.51% |
+| kk | 4.79% | 4.68% | ro | 4.22% | 4.26% |
+| ky | 5.90% | 5.72% | az | 6.67% | 6.69% |
+| uz | 28.90% | 28.64% | tg | 8.00% | 7.99% |
+| be | 4.43% | 4.41% | de | 3.87% | 3.88% |
+| fr | 4.36% | 4.36% | it | 2.04% | 2.03% |
+| es | 2.93% | 2.96% | nl | 4.58% | 4.57% |
+| pl | 4.64% | 4.61% | pt | 4.44% | 4.51% |
+
+The Uzbek number is a scoring artifact. FLEURS Uzbek writes oʻ and gʻ
+with U+02BB, and the model writes an ASCII apostrophe. The scorer's
+normalizer removes the apostrophe but keeps U+02BB, so nearly every word
+with those letters counts as an error. With the two treated as the same,
+Q8_0 is 6.5%. ba, tk and tt are not in FLEURS.
+
+### Speed
+
+The host RNN-T decoder scores a 4027-class joint, four times v4's. Without
+BLAS, the default off Apple, its dot products were scalar loops, and
+decode took as long as encode on the Ryzen 4750U (3.0 s for `dots`, CPU
+Q8_0). `decoder.cpp` now keeps eight partial sums per dot product and
+scores each joint row against four frames per load. Decode now takes
+0.72 s. v4 and the v3 RNN-T variants decode 1.7-3x faster too, with
+identical transcripts and token counts. The published speed rows are at
+`d704775e`.

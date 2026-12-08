@@ -79,11 +79,16 @@ struct cli_args {
     bool diarize     = true;
     bool diarize_set = false;
 
+    // Transcript style (cohere_v2). DEFAULT = the model's default
+    // (verbatim for cohere_v2). --style verbatim|clean sets this; other
+    // families ignore it with a WARN.
+    transcribe_transcript_style transcript_style = TRANSCRIBE_TRANSCRIPT_STYLE_DEFAULT;
+
     // Streaming demo: when > 0, the single-file ASR path feeds the WAV
     // through transcribe_stream_begin/feed/finalize in fixed-size
     // ms-aligned chunks instead of one transcribe_run call. Requires
-    // the loaded model to advertise supports_streaming; the DIARIZE,
-    // LANGID and VAD drivers refuse it. Set by --stream-chunk-ms N.
+    // the loaded model to advertise supports_streaming (DIARIZE: the diarize
+    // stream; LANGID and VAD refuse it). Set by --stream-chunk-ms N.
     int stream_chunk_ms      = 0;
     // Streaming demo: how much audio one transcribe_stream_feed call carries.
     // 0 = one chunk per feed (the default), which is the back-to-back case: the
@@ -100,11 +105,12 @@ struct cli_args {
     // nemotron-speech-streaming-en-0.6b settings. Set by
     // --stream-att-right N. Ignored when stream_chunk_ms == 0.
     int stream_att_right     = -1;
-    // Parakeet buffered streaming (parakeet-unified-en-0.6b): override
-    // the (L, C, R) attention context tuple in milliseconds. -1 = use
-    // the model's default (highest-accuracy row of the training menu).
-    // Frame-aligned: the lib rounds each value down to the nearest
-    // post-subsample frame (80ms at 4x subsampling). Ignored when
+    // Parakeet buffered streaming (parakeet-unified-en-0.6b,
+    // nemotron-labs-unified-asr-0.6b): override the (L, C, R) attention
+    // context tuple in milliseconds. -1 = use the model's default
+    // (highest-accuracy row of the training menu). Each value must be an
+    // exact multiple of the 80 ms encoder frame (chunk >= 80 ms); tuples
+    // outside the training menu are accepted. Ignored when
     // stream_chunk_ms == 0 or when the model is not buffered-streaming.
     int stream_buf_left_ms   = -1;
     int stream_buf_chunk_ms  = -1;
@@ -129,6 +135,9 @@ struct cli_args {
     // --allow-any-letters: an ASR allowlist restricts the language decision
     // only, not the letters (TRANSCRIBE_ALLOWLIST_LETTERS_ANY).
     bool                     allow_any_letters = false;
+
+    // --diar-preset NAME (sortformer / nemotron3_diar preset); empty = model default.
+    std::string diar_preset;
 
     // VAD role. --vad-threshold overrides transcribe_vad_params::threshold
     // (< 0 = the library default).

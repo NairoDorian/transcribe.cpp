@@ -127,11 +127,13 @@ struct transcribe_model {
         int64_t kv_elems_per_ctx_token = 0;
     } limits{};
 
-    // Wall-clock load time in microseconds, captured by per-family
-    // load() (start at function entry, stop just before *out_model
-    // is set). Surfaced via transcribe_get_timings on any context
+    // Wall-clock load time in microseconds, captured around the load
+    // phases (load_phases). Surfaced via transcribe_get_timings on any context
     // derived from this model — load time is a model-scoped fact.
     int64_t t_load_us = 0;
+
+    // Loaded with metadata_only: header phase only, no backend or weights.
+    bool metadata_only = false;
 
     // Explicitly defaulted because the deleted copy/move declarations
     // below otherwise suppress the implicit default constructor.
@@ -168,6 +170,19 @@ struct transcribe_model {
     void set_translation_pairs(std::vector<std::string> pairs);
     bool allows_translation_pair(const char * src, const char * dst) const;
 
+    // Extra values run_params::language accepts beyond caps.languages:
+    // aliases the family resolves to an advertised language ("en-US" for
+    // "en") and mode keywords it implements ("auto"). Not advertised: the
+    // capability list stays the clean set of supported languages. Per-family
+    // load() calls this when its language input takes more spellings than
+    // it advertises.
+    void set_language_aliases(std::vector<std::string> aliases);
+
+    // The generic source-language gate: true when `lang` is advertised in
+    // caps.languages or is one of the family's aliases, and always when
+    // the model advertises no languages (the gate is inert then).
+    bool accepts_language(const char * lang) const;
+
   private:
     // Backing storage for the languages chain. Kept private so the only
     // way to mutate it is through set_languages(), which guarantees the
@@ -182,6 +197,9 @@ struct transcribe_model {
 
     // Backing storage for optional generic translation pair validation.
     std::vector<std::string> translation_pair_storage_;
+
+    // Accepted-but-unadvertised language hints (see set_language_aliases).
+    std::vector<std::string> language_alias_storage_;
 };
 
 namespace transcribe {
@@ -208,6 +226,9 @@ inline void set_feature(transcribe_model * m, int f, bool on) {
         m->feature_bits &= ~mask;
     }
 }
+
+// INVALID_ARG (logged under `entry`) for a metadata_only model, else OK.
+transcribe_status reject_metadata_only(const transcribe_model * m, const char * entry);
 
 inline bool has_feature(const transcribe_model * m, int f) {
     if (m == nullptr) {

@@ -23,6 +23,7 @@
  */
 
 #include "transcribe.h"
+#include "transcribe/diarize.h"
 #include "transcribe/extensions.h"
 
 #include <limits.h>
@@ -155,6 +156,10 @@ static void test_abi_metadata(void) {
     CHECK(transcribe_abi_struct_align(TRANSCRIBE_ABI_TURN_PARAMS) == _Alignof(struct transcribe_turn_params));
     CHECK(transcribe_abi_struct_size(TRANSCRIBE_ABI_TURN_RESULT) == sizeof(struct transcribe_turn_result));
     CHECK(transcribe_abi_struct_align(TRANSCRIBE_ABI_TURN_RESULT) == _Alignof(struct transcribe_turn_result));
+    CHECK(transcribe_abi_struct_size(TRANSCRIBE_ABI_DIARIZE_INFO) == sizeof(struct transcribe_diarize_info));
+    CHECK(transcribe_abi_struct_align(TRANSCRIBE_ABI_DIARIZE_INFO) == _Alignof(struct transcribe_diarize_info));
+    CHECK(transcribe_abi_struct_size(TRANSCRIBE_ABI_DIARIZE_RESULT) == sizeof(struct transcribe_diarize_result));
+    CHECK(transcribe_abi_struct_align(TRANSCRIBE_ABI_DIARIZE_RESULT) == _Alignof(struct transcribe_diarize_result));
     CHECK(transcribe_abi_struct_size((transcribe_abi_struct) 9999) == 0);
     CHECK(transcribe_abi_struct_align((transcribe_abi_struct) 9999) == 0);
 
@@ -168,6 +173,14 @@ static void test_abi_metadata(void) {
     struct transcribe_capabilities caps;
     transcribe_capabilities_init(&caps);
     CHECK(transcribe_abi_struct_size(TRANSCRIBE_ABI_CAPABILITIES) == caps.struct_size);
+
+    struct transcribe_diarize_info dinfo;
+    transcribe_diarize_info_init(&dinfo);
+    CHECK(transcribe_abi_struct_size(TRANSCRIBE_ABI_DIARIZE_INFO) == dinfo.struct_size);
+
+    struct transcribe_diarize_result dres;
+    transcribe_diarize_result_init(&dres);
+    CHECK(transcribe_abi_struct_size(TRANSCRIBE_ABI_DIARIZE_RESULT) == dres.struct_size);
 }
 
 static void test_backend_devices(void) {
@@ -322,6 +335,8 @@ static void test_init_macros(void) {
     CHECK(rp_macro.timestamps == TRANSCRIBE_TIMESTAMPS_AUTO);
     CHECK(rp_macro.pnc == TRANSCRIBE_PNC_MODE_DEFAULT);
     CHECK(rp_macro.itn == TRANSCRIBE_ITN_MODE_DEFAULT);
+    CHECK(rp_macro.diarize == TRANSCRIBE_DIARIZE_MODE_DEFAULT);
+    CHECK(rp_macro.transcript_style == TRANSCRIBE_TRANSCRIPT_STYLE_DEFAULT);
     CHECK(rp_macro.language == NULL);
     CHECK(rp_macro.target_language == NULL);
     CHECK(rp_macro.keep_special_tags == false);
@@ -343,6 +358,7 @@ static void test_init_macros(void) {
      * sanity check on the struct layout, not as a calling convention. */
     struct transcribe_run_params rp_zero = { 0 };
     CHECK(rp_zero.task == TRANSCRIBE_TASK_TRANSCRIBE);
+    CHECK(rp_zero.transcript_style == TRANSCRIBE_TRANSCRIPT_STYLE_DEFAULT);
     CHECK(rp_zero.keep_special_tags == false);
     CHECK(rp_zero.struct_size == 0);
 
@@ -631,6 +647,11 @@ static void test_model_introspection_null(void) {
     CHECK(transcribe_model_supports(NULL, TRANSCRIBE_FEATURE_PNC) == false);
     CHECK(transcribe_model_supports(NULL, TRANSCRIBE_FEATURE_ITN) == false);
     CHECK(transcribe_model_supports(NULL, TRANSCRIBE_FEATURE_DIARIZATION) == false);
+    CHECK(transcribe_model_supports(NULL, TRANSCRIBE_FEATURE_VOCABULARY) == false);
+    CHECK(transcribe_model_supports(NULL, TRANSCRIBE_FEATURE_CONTEXT_PROMPT) == false);
+    CHECK(transcribe_model_supports(NULL, TRANSCRIBE_FEATURE_INSTRUCT) == false);
+    CHECK(transcribe_model_supports(NULL, TRANSCRIBE_FEATURE_TRANSCRIPT_PREFIX) == false);
+    CHECK(transcribe_model_supports(NULL, TRANSCRIBE_FEATURE_TRANSCRIPT_STYLE) == false);
     CHECK(transcribe_model_supports(NULL, (transcribe_feature) 9999) == false);
 }
 
@@ -827,6 +848,21 @@ static void test_stream_state_values(void) {
     CHECK(TRANSCRIBE_STREAM_COMMIT_AUTO == 0);
     CHECK(TRANSCRIBE_STREAM_COMMIT_ON_FINALIZE == 1);
     CHECK(TRANSCRIBE_STREAM_COMMIT_STABLE_PREFIX == 2);
+}
+
+static void test_transcript_style_abi(void) {
+    /* Enum and feature-bit values are part of the public ABI — pin them. */
+    CHECK(TRANSCRIBE_TRANSCRIPT_STYLE_DEFAULT == 0);
+    CHECK(TRANSCRIBE_TRANSCRIPT_STYLE_VERBATIM == 1);
+    CHECK(TRANSCRIBE_TRANSCRIPT_STYLE_CLEAN == 2);
+    CHECK(TRANSCRIBE_FEATURE_TRANSCRIPT_STYLE == 11);
+    /* Appended after `prefix`, so a caller built against the previous
+     * header (struct_size ending at `prefix`) keeps a valid prefix and the
+     * library reads DEFAULT for the missing field. */
+    CHECK(offsetof(struct transcribe_run_params, transcript_style) >=
+          offsetof(struct transcribe_run_params, prefix) + sizeof(((struct transcribe_run_params *) 0)->prefix));
+    CHECK(offsetof(struct transcribe_run_params, transcript_style) + sizeof(int) <=
+          sizeof(struct transcribe_run_params));
 }
 
 static void test_stream_accessors_null(void) {
@@ -1030,6 +1066,7 @@ int main(void) {
     test_whisper_chunk_trace_null();
     test_timings_null();
     test_stream_state_values();
+    test_transcript_style_abi();
     test_stream_accessors_null();
     test_stream_entries_null();
     test_turn_entries_null();

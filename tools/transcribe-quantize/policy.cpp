@@ -63,6 +63,15 @@ Bucket classify_tensor(const std::string & name, int64_t ne0) {
         return Bucket::Embed;
     }
 
+    // Cohere Transcribe 2.0 (cohere_v2): the word-timestamp heads, the CTC
+    // head (ts.ctc.*) and the word boundary head (ts.boundary.*), stay F32
+    // in every preset, conv kernels included. Cohere's handover: bf16 moves
+    // the word boundaries; the CTC logits reach ~1000, where the label
+    // log-probs need f32. Checked before the generic ".conv." rule.
+    if (starts_with(name, "ts.ctc.") || starts_with(name, "ts.boundary.")) {
+        return Bucket::Norm;
+    }
+
     // --- Generic rules (apply to every family) ---
 
     // Biases of every kind — short and precision-sensitive.
@@ -145,6 +154,12 @@ Bucket classify_tensor(const std::string & name, int64_t ne0) {
     if (name == "frontend.mel_filterbank" || name == "frontend.window") {
         return Bucket::Norm;
     }
+    // Nemotron-3-Diarization: learned AOSC silence embedding (1D, d_model).
+    // Written into the speaker cache's silence slots in F32; too small to
+    // benefit from quantization.
+    if (name == "diar.sil_emb") {
+        return Bucket::Norm;
+    }
     // SenseVoice: per-feature CMVN shift/scale (1D, d_input). Applied
     // additively/multiplicatively to the LFR-stacked mel frame; loader
     // requires F32, and the tensors are too small (560 elements) to
@@ -174,6 +189,12 @@ Bucket classify_tensor(const std::string & name, int64_t ne0) {
     // prepend. Loader requires F32; the table is ~35 KB total so
     // quantization saves nothing.
     if (name == "enc.embed.weight") {
+        return Bucket::Norm;
+    }
+    // GigaAM Multilingual-v2: language-slot embedding (num_slots x 128)
+    // looked up via ggml_get_rows to condition FiLM and late fusion. Loader
+    // requires F32; the table is 16 KB.
+    if (name == "lang.embed.weight") {
         return Bucket::Norm;
     }
     // SenseVoice: trailing LayerNorms after the encoder stack and after
@@ -272,21 +293,21 @@ namespace {
 
 const Preset kPresets[] = {
     // Uniform fp tiers.
-    { "F16",    GGML_TYPE_F16,  GGML_TYPE_F16,  GGML_TYPE_F16,  GGML_TYPE_COUNT, GGML_TYPE_F32, GGML_TYPE_F16, GGML_TYPE_F32,
-     /*MOSTLY_F16*/ 1                                                                                                                              },
+    { "F16", GGML_TYPE_F16, GGML_TYPE_F16, GGML_TYPE_F16, GGML_TYPE_COUNT, GGML_TYPE_F32, GGML_TYPE_F16, GGML_TYPE_F32,
+     /*MOSTLY_F16*/ 1 },
 
     // Legacy blockwise quants. Block size 32 — any sensible inner dim
     // divides cleanly, so linear_fallback is a formality.
-    { "Q4_0",   GGML_TYPE_Q4_0, GGML_TYPE_F16,  GGML_TYPE_Q4_0, GGML_TYPE_COUNT, GGML_TYPE_F32, GGML_TYPE_F16,
-     GGML_TYPE_F32,                                                                                                           /*MOSTLY_Q4_0*/ 2    },
-    { "Q4_1",   GGML_TYPE_Q4_1, GGML_TYPE_F16,  GGML_TYPE_Q4_1, GGML_TYPE_COUNT, GGML_TYPE_F32, GGML_TYPE_F16,
-     GGML_TYPE_F32,                                                                                                           /*MOSTLY_Q4_1*/ 3    },
-    { "Q5_0",   GGML_TYPE_Q5_0, GGML_TYPE_F16,  GGML_TYPE_Q5_0, GGML_TYPE_COUNT, GGML_TYPE_F32, GGML_TYPE_F16,
-     GGML_TYPE_F32,                                                                                                           /*MOSTLY_Q5_0*/ 8    },
-    { "Q5_1",   GGML_TYPE_Q5_1, GGML_TYPE_F16,  GGML_TYPE_Q5_1, GGML_TYPE_COUNT, GGML_TYPE_F32, GGML_TYPE_F16,
-     GGML_TYPE_F32,                                                                                                           /*MOSTLY_Q5_1*/ 9    },
-    { "Q8_0",   GGML_TYPE_Q8_0, GGML_TYPE_F16,  GGML_TYPE_Q8_0, GGML_TYPE_COUNT, GGML_TYPE_F32, GGML_TYPE_F16,
-     GGML_TYPE_F32,                                                                                                           /*MOSTLY_Q8_0*/ 7    },
+    { "Q4_0", GGML_TYPE_Q4_0, GGML_TYPE_F16, GGML_TYPE_Q4_0, GGML_TYPE_COUNT, GGML_TYPE_F32, GGML_TYPE_F16,
+     GGML_TYPE_F32, /*MOSTLY_Q4_0*/ 2 },
+    { "Q4_1", GGML_TYPE_Q4_1, GGML_TYPE_F16, GGML_TYPE_Q4_1, GGML_TYPE_COUNT, GGML_TYPE_F32, GGML_TYPE_F16,
+     GGML_TYPE_F32, /*MOSTLY_Q4_1*/ 3 },
+    { "Q5_0", GGML_TYPE_Q5_0, GGML_TYPE_F16, GGML_TYPE_Q5_0, GGML_TYPE_COUNT, GGML_TYPE_F32, GGML_TYPE_F16,
+     GGML_TYPE_F32, /*MOSTLY_Q5_0*/ 8 },
+    { "Q5_1", GGML_TYPE_Q5_1, GGML_TYPE_F16, GGML_TYPE_Q5_1, GGML_TYPE_COUNT, GGML_TYPE_F32, GGML_TYPE_F16,
+     GGML_TYPE_F32, /*MOSTLY_Q5_1*/ 9 },
+    { "Q8_0", GGML_TYPE_Q8_0, GGML_TYPE_F16, GGML_TYPE_Q8_0, GGML_TYPE_COUNT, GGML_TYPE_F32, GGML_TYPE_F16,
+     GGML_TYPE_F32, /*MOSTLY_Q8_0*/ 7 },
 
     // K-quants. Block size 256; linear_fallback is Q8_0 for every K
     // preset, not a scaled-down legacy quant, because fallback triggers
@@ -301,12 +322,14 @@ const Preset kPresets[] = {
     //      vs F16 and keeps fallback quality monotonically above main.
     // The tradeoff vs Q4_1/Q5_1 fallback is a few percent on file size,
     // paid on tensors that couldn't be K-quantized anyway.
-    { "Q6_K",   GGML_TYPE_Q6_K, GGML_TYPE_Q8_0, GGML_TYPE_Q6_K, GGML_TYPE_COUNT, GGML_TYPE_F32, GGML_TYPE_F16,
-     GGML_TYPE_F32,                                                                                                           /*MOSTLY_Q6_K*/ 18   },
-    { "Q5_K_M", GGML_TYPE_Q5_K, GGML_TYPE_Q8_0, GGML_TYPE_Q8_0, GGML_TYPE_Q6_K,  GGML_TYPE_F32, GGML_TYPE_F16,
-     GGML_TYPE_F32,                                                                                                           /*MOSTLY_Q5_K_M*/ 17 },
-    { "Q4_K_M", GGML_TYPE_Q4_K, GGML_TYPE_Q8_0, GGML_TYPE_Q8_0, GGML_TYPE_Q6_K,  GGML_TYPE_F32, GGML_TYPE_F16,
-     GGML_TYPE_F32,                                                                                                           /*MOSTLY_Q4_K_M*/ 15 },
+    { "Q6_K", GGML_TYPE_Q6_K, GGML_TYPE_Q8_0, GGML_TYPE_Q6_K, GGML_TYPE_COUNT, GGML_TYPE_F32, GGML_TYPE_F16,
+     GGML_TYPE_F32, /*MOSTLY_Q6_K*/ 18 },
+    // The trailing column is linear_ffn_down (family-scoped bump, see
+    // is_bumped_ffn_down): one step above linear_main.
+    { "Q5_K_M", GGML_TYPE_Q5_K, GGML_TYPE_Q8_0, GGML_TYPE_Q8_0, GGML_TYPE_Q6_K, GGML_TYPE_F32, GGML_TYPE_F16,
+     GGML_TYPE_F32, /*MOSTLY_Q5_K_M*/ 17, GGML_TYPE_Q6_K },
+    { "Q4_K_M", GGML_TYPE_Q4_K, GGML_TYPE_Q8_0, GGML_TYPE_Q8_0, GGML_TYPE_Q6_K, GGML_TYPE_F32, GGML_TYPE_F16,
+     GGML_TYPE_F32, /*MOSTLY_Q4_K_M*/ 15, GGML_TYPE_Q5_K },
 };
 
 constexpr size_t kPresetCount = sizeof(kPresets) / sizeof(kPresets[0]);
@@ -331,7 +354,29 @@ Bucket classify_tensor(const std::string & name) {
     return classify_tensor(name, /*ne0=*/-1);
 }
 
-ggml_type resolve_target_type(const Preset & preset, const std::string & name, int64_t ne0) {
+namespace {
+
+// Cohere Transcribe 2.0 (cohere_v2): the SwiGLU FFN down projection,
+// encoder (enc.blocks.N.ff{1,2}.down_proj.weight) and decoder
+// (dec.blocks.N.ffn.down_proj.weight), gets the preset's linear_ffn_down
+// (one step above linear_main in the _M recipes, every layer). Cohere's
+// handover: down_proj is the most quant-sensitive weight; the bump cut
+// the 2B Q4_K_M loss from +0.19 to +0.03 WER for ~+5% size. Scoped by
+// general.architecture AND name, so no other family's output changes
+// even if a future converter reuses the "down_proj" spelling.
+bool is_bumped_ffn_down(const std::string & arch, const std::string & name) {
+    if (arch != "cohere_v2") {
+        return false;
+    }
+    if (starts_with(name, "enc.blocks.")) {
+        return ends_with(name, ".ff1.down_proj.weight") || ends_with(name, ".ff2.down_proj.weight");
+    }
+    return starts_with(name, "dec.blocks.") && ends_with(name, ".ffn.down_proj.weight");
+}
+
+}  // namespace
+
+ggml_type resolve_target_type(const Preset & preset, const std::string & name, int64_t ne0, const std::string & arch) {
     const Bucket b = classify_tensor(name, ne0);
     switch (b) {
         case Bucket::Norm:
@@ -369,9 +414,20 @@ ggml_type resolve_target_type(const Preset & preset, const std::string & name, i
                 // also uses "attn.o.weight" (decoder). All land in the same
                 // bump. Whisper additionally has self_attn / cross_attn
                 // out projections in the decoder under those exact names.
-                const bool is_attn_out = ends_with(name, "attn.linear_out.weight") ||
-                                         ends_with(name, "attn.out.weight") || ends_with(name, "attn.o.weight");
-                ggml_type  target      = is_attn_out ? preset.linear_attn_out : preset.linear_main;
+                const bool is_attn_out   = ends_with(name, "attn.linear_out.weight") ||
+                                           ends_with(name, "attn.out.weight") || ends_with(name, "attn.o.weight");
+                // gigaam Zapformer stage projections (enc.stages.<s>.proj /
+                // proj_out) take the same bump. The stage output is
+                // x + proj_out(-proj(x) + ...) with proj_out * proj ~= I, so
+                // the residual cancels; under Q4_K the product is ~10% off
+                // identity and the residual leaks (FLEURS en Q4_K_M 5.68% ->
+                // 5.23% with these 6 tensors at Q8_0, +2.75 MB).
+                const bool is_stage_proj = starts_with(name, "enc.stages.") && !contains(name, ".layers.") &&
+                                           (ends_with(name, ".proj.weight") || ends_with(name, ".proj_out.weight"));
+                ggml_type  target        = (is_attn_out || is_stage_proj) ? preset.linear_attn_out : preset.linear_main;
+                if (preset.linear_ffn_down != GGML_TYPE_COUNT && is_bumped_ffn_down(arch, name)) {
+                    target = preset.linear_ffn_down;
+                }
                 // Fall back when inner dim doesn't divide the chosen
                 // quant's block size. Same rule for both linear_main and
                 // linear_attn_out — without it, e.g. whisper-tiny's

@@ -236,7 +236,7 @@ wheels = [
 
 [[package]]
 name = "transcribe-cpp"
-version = "0.5.2"
+version = "0.6.0"
 source = { editable = "." }
 
 [package.optional-dependencies]
@@ -250,7 +250,7 @@ test = [
 requires-dist = [
     { name = "numpy", marker = "extra == 'test'" },
     { name = "pytest", marker = "extra == 'test'", specifier = ">=9.2.0" },
-    { name = "transcribe-cpp-native", specifier = "==0.5.2.*" },
-    { name = "transcribe-cpp-native-cu12", marker = "extra == 'cu12'", specifier = "==0.5.2.*" },
+    { name = "transcribe-cpp-native", specifier = "==0.6.0.*" },
+    { name = "transcribe-cpp-native-cu12", marker = "extra == 'cu12'", specifier = "==0.6.0.*" },
 ]
 provides-extras = ["cu12", "test"]

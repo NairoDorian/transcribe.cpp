@@ -50,6 +50,12 @@ extern const Arch arch;
 }
 #endif
 
+#ifdef TRANSCRIBE_ENABLE_ARCH_COHERE_V2
+namespace cohere_v2 {
+extern const Arch arch;
+}
+#endif
+
 #ifdef TRANSCRIBE_ENABLE_ARCH_CANARY
 namespace canary {
 extern const Arch arch;
@@ -148,6 +154,12 @@ extern const Arch arch;
 
 #ifdef TRANSCRIBE_ENABLE_ARCH_SORTFORMER
 namespace sortformer {
+extern const Arch arch;
+}
+#endif
+
+#ifdef TRANSCRIBE_ENABLE_ARCH_NEMOTRON3_DIAR
+namespace nemotron3_diar {
 extern const Arch arch;
 }
 #endif
@@ -392,6 +404,9 @@ const Arch * find_arch(const char * name, const char * model_hint_path) {
 #ifdef TRANSCRIBE_ENABLE_ARCH_COHERE
         &cohere::arch,
 #endif
+#ifdef TRANSCRIBE_ENABLE_ARCH_COHERE_V2
+        &cohere_v2::arch,
+#endif
 #ifdef TRANSCRIBE_ENABLE_ARCH_CANARY
         &canary::arch,
 #endif
@@ -439,6 +454,9 @@ const Arch * find_arch(const char * name, const char * model_hint_path) {
 #endif
 #ifdef TRANSCRIBE_ENABLE_ARCH_SORTFORMER
         &sortformer::arch,
+#endif
+#ifdef TRANSCRIBE_ENABLE_ARCH_NEMOTRON3_DIAR
+        &nemotron3_diar::arch,
 #endif
 #ifdef TRANSCRIBE_ENABLE_ARCH_GRANITE5_CTC
         &granite5_ctc::arch,

@@ -539,7 +539,6 @@ transcribe_status read_parakeet_hparams(const gguf_context * gguf, ParakeetHPara
     // ships with. kestrel-masked checkpoints (parakeet-ultra) keep full
     // attention: they cut long audio at pauses and their contract is
     // kestrel's output. The streaming styles keep their trained menus.
-    constexpr int kLongformAttContext = 256;
     if (hp.enc_att_context_style == ParakeetHParams::AttContextStyle::Regular && hp.enc_att_context_left < 0 &&
         hp.enc_att_context_right < 0 && !hp.kestrel_length_masking) {
         hp.enc_att_context_left  = kLongformAttContext;
@@ -830,6 +829,9 @@ using transcribe::weights::lname;
 //   GET_LIN  - mul_mat linear weights (TRANSCRIBE_QUANT_LINEAR_TYPES;
 //              every family accepts the same set so a quantize preset
 //              never produces a tensor the loader refuses).
+// GET_PW picks GET_LIN or GET_CONV for the 1x1 pointwise convs: a 2-D
+// [in, out] kernel is a linear weight (the quantizer classifies it as
+// Linear), the [1, in, out] Conv1d layout stays a conv kernel.
 constexpr const char * kTag = kFamilyTag;
 
 #define GET_F32(slot, name, ...)                                                                          \
@@ -859,23 +861,17 @@ constexpr const char * kTag = kFamilyTag;
         (slot) = _t;                                                                                             \
     } while (0)
 
-// Pointwise (k=1) conv kernels. Dense kernels keep NeMo's conv1d shape
-// [1, in, out]; a quantized kernel (e.g. parakeet-redux's ternary
-// TQ1_G128) is stored 2-D [in, out] because quant blocks run along ne[0].
-// conformer::conv_module reshapes both to [in, out] and routes quantized
-// kernels to the direct mul_mat path.
-#define GET_PW(slot, name, in, out)                                                                              \
-    do {                                                                                                         \
-        const char *  _n = (name);                                                                               \
-        ggml_tensor * _p = ggml_get_tensor(ctx_meta, _n);                                                        \
-        ggml_tensor * _t = (_p != nullptr && ggml_is_quantized(_p->type)) ?                                      \
-                               transcribe::weights::find_tensor(ctx_meta, _n, { TRANSCRIBE_QUANT_LINEAR_TYPES }, \
-                                                                { (in), (out) }, kTag) :                         \
-                               transcribe::weights::find_tensor(ctx_meta, _n, { TRANSCRIBE_QUANT_CONV_TYPES },   \
-                                                                { 1, (in), (out) }, kTag);                       \
-        if (_t == nullptr)                                                                                       \
-            return TRANSCRIBE_ERR_GGUF;                                                                          \
-        (slot) = _t;                                                                                             \
+// Pointwise (k=1) conv kernels. Dense legacy kernels keep NeMo's conv1d shape
+// [1, n_in, n_out]; quantized and newer 2-D kernels (incl. TQ1_G128) are
+// stored 2-D [n_in, n_out] so quant blocks run along ne[0].
+#define GET_PW(slot, name, n_in, n_out)                             \
+    do {                                                            \
+        const ggml_tensor * _p = ggml_get_tensor(ctx_meta, (name)); \
+        if (_p != nullptr && ggml_n_dims(_p) == 2) {                \
+            GET_LIN(slot, (name), n_in, n_out);                     \
+        } else {                                                    \
+            GET_CONV(slot, (name), 1, n_in, n_out);                 \
+        }                                                           \
     } while (0)
 
 }  // namespace
@@ -1102,5 +1098,6 @@ transcribe_status build_parakeet_weights(ggml_context *          ctx_meta,
 #undef GET_F32
 #undef GET_CONV
 #undef GET_LIN
+#undef GET_PW
 
 }  // namespace transcribe::parakeet

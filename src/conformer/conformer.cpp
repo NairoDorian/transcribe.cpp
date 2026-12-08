@@ -445,9 +445,10 @@ ggml_tensor * conv_module(ggml_context * ctx, ggml_tensor * x, const BlockView &
     // conv_pad_mask no longer broadcasts and ggml aborts. Force the
     // batch-aware direct path at B > 1 regardless of backend policy or
     // TRANSCRIBE_CONV_NO_DIRECT_PW (correctness beats the perf override).
-    // Quantized kernels (e.g. ternary TQ1_G128) have no im2col path either;
-    // they always take the direct mul_mat, whatever the backend default.
-    const bool direct_pw = policy.direct_pw || B > 1;
+    // A 2-D [in, out] kernel (the quantizable layout, incl. TQ1_G128) has no k
+    // axis for im2col, so it forces the direct mul_mat path too.
+    const bool direct_pw =
+        policy.direct_pw || B > 1 || ggml_n_dims(b.conv_pw1_w) == 2 || ggml_n_dims(b.conv_pw2_w) == 2;
 
     if (direct_pw || ggml_is_quantized(b.conv_pw1_w->type)) {
         // Pointwise conv 1 as direct mul_mat in [d_model, T, B] layout.
@@ -1002,6 +1003,20 @@ ggml_tensor * rel_pos_mhsa(ggml_context *      ctx,
     if (flash) {
         if (!split_flash_mask) {
             matrix_bd = ggml_scale(ctx, matrix_bd, scale);
+            // Variable-length batch: a padded query whose band (Regular-local
+            // band padding, dense chunked mask) reaches no real key has every
+            // entry masked, and the F16 cast turns the -1e30 key-pad sentinel
+            // into -inf. This is the one place every such mask meets the F16
+            // cast, so one clamp here covers all of them.
+            // Flash kernels without a zero-rowsum guard (CUDA) emit 0/0 =
+            // NaN for such rows; the NaN reaches real frames through the
+            // conv (NaN * 0 mask) and the next layer's padded keys, so the
+            // whole utterance decodes empty. Clamping to a finite floor keeps
+            // those rows finite (the graph drops them) and is exact for rows
+            // with a real key: exp(-3e4 - max) underflows to 0 like -inf.
+            if (params.attn_pad_mask != nullptr) {
+                matrix_bd = ggml_clamp(ctx, matrix_bd, -30000.0f, INFINITY);
+            }
             matrix_bd = ggml_cast(ctx, matrix_bd, GGML_TYPE_F16);
         }
 

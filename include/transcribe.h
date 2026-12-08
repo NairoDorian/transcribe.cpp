@@ -152,8 +152,8 @@
  * exactly and refuses to load a native provider that does not match.
  */
 #define TRANSCRIBE_VERSION_MAJOR 0
-#define TRANSCRIBE_VERSION_MINOR 5
-#define TRANSCRIBE_VERSION_PATCH 2
+#define TRANSCRIBE_VERSION_MINOR 6
+#define TRANSCRIBE_VERSION_PATCH 0
 
 #define TRANSCRIBE_VERSION_STRINGIZE_(x) #x
 #define TRANSCRIBE_VERSION_STRINGIZE(x)  TRANSCRIBE_VERSION_STRINGIZE_(x)
@@ -423,6 +423,8 @@ typedef enum {
     TRANSCRIBE_ABI_TURN_SESSION_PARAMS    = 30,
     TRANSCRIBE_ABI_TURN_PARAMS            = 31,
     TRANSCRIBE_ABI_TURN_RESULT            = 32,
+    /* include/transcribe/diarize.h */
+    TRANSCRIBE_ABI_DIARIZE_RESULT         = 33,
 } transcribe_abi_struct;
 
 /* sizeof / alignof of the selected public struct, or 0 for an unknown id.
@@ -647,6 +649,33 @@ enum transcribe_diarize_mode {
     TRANSCRIBE_DIARIZE_MODE_DEFAULT = 0,
     TRANSCRIBE_DIARIZE_MODE_OFF     = 1,
     TRANSCRIBE_DIARIZE_MODE_ON      = 2,
+};
+
+/*
+ * Transcript style on the run params: whether the transcript keeps
+ * disfluencies (fillers such as "um" / "uh", repetitions, false starts)
+ * or removes them.
+ *
+ * Symmetric semantics to transcribe_pnc_mode / transcribe_itn_mode. Each
+ * family whose model takes the style as a decoding condition (e.g. a
+ * prompt slot) reads this field; families that do not ignore it. A
+ * non-DEFAULT value against a model for which
+ * transcribe_model_supports(model, TRANSCRIBE_FEATURE_TRANSCRIPT_STYLE)
+ * returns false emits a WARN and proceeds with the model's default
+ * behavior.
+ *
+ *   DEFAULT (0): the family's shipped default (the style its reference
+ *                implementation uses when none is given). Zero-init via
+ *                transcribe_run_params_init() gives this value.
+ *                `cohere_v2` resolves DEFAULT to VERBATIM.
+ *   VERBATIM:    keep disfluencies: what was said, as said.
+ *   CLEAN:       remove disfluencies: fillers, repetitions and false
+ *                starts are dropped from the transcript.
+ */
+enum transcribe_transcript_style {
+    TRANSCRIBE_TRANSCRIPT_STYLE_DEFAULT  = 0,
+    TRANSCRIBE_TRANSCRIPT_STYLE_VERBATIM = 1,
+    TRANSCRIBE_TRANSCRIPT_STYLE_CLEAN    = 2,
 };
 
 /* ----------------------------------------------------------------------- */
@@ -1144,12 +1173,18 @@ TRANSCRIBE_API transcribe_device_t transcribe_model_device(const struct transcri
  *
  *          Setting the TRANSCRIBE_NO_MMAP environment variable (to anything
  *          but "0") forces no_mmap for every load in the process.
+ *
+ * metadata_only: reads only the GGUF header; info calls answer as after a full
+ *          load, session inits refuse it (INVALID_ARG). A legacy .bin must be
+ *          complete (tensor table checked, bytes not read). Uses former
+ *          padding: initialise with transcribe_model_load_params_init.
  */
 struct transcribe_model_load_params {
     uint64_t                   struct_size;
     transcribe_backend_request backend;
     transcribe_device_t        device;
     bool                       no_mmap;
+    bool                       metadata_only;
 };
 
 TRANSCRIBE_API void transcribe_model_load_params_init(struct transcribe_model_load_params * params);
@@ -1235,8 +1270,24 @@ TRANSCRIBE_API void transcribe_session_params_init(struct transcribe_session_par
  *              is false emit a WARN and proceed with the model's default
  *              behavior.
  *
+ * transcript_style: verbatim / clean transcript style. See
+ *              transcribe_transcript_style. DEFAULT is always safe.
+ *              Non-DEFAULT values against models for which
+ *              transcribe_model_supports(model,
+ *              TRANSCRIBE_FEATURE_TRANSCRIPT_STYLE) is false emit a WARN
+ *              and proceed with the model's default behavior. Appended
+ *              after `prefix`: a caller built against an older header
+ *              (smaller struct_size) gets DEFAULT.
+ *
  * language:        source language hint as a BCP-47-ish short code, or
  *                  NULL to autodetect (only if the model supports it).
+ *                  When the model advertises languages, the hint must be
+ *                  one of them or an alias the family accepts without
+ *                  advertising (region forms of an advertised code, e.g.
+ *                  "en-US" for "en", or "auto" on models with an explicit
+ *                  language-agnostic mode, equivalent to NULL there);
+ *                  anything else fails with
+ *                  TRANSCRIBE_ERR_UNSUPPORTED_LANGUAGE.
  *
  * target_language: target language for translation tasks, or NULL.
  *
@@ -1349,9 +1400,10 @@ struct transcribe_run_params {
     const char *         prompt;
     const char *         prefix;
 
-    int32_t              n_allowed_languages;
-    const char * const * allowed_languages;
+    enum transcribe_transcript_style transcript_style;
 
+    int32_t                           n_allowed_languages;
+    const char * const *              allowed_languages;
     enum transcribe_allowlist_letters allowlist_letters;
 };
 
@@ -1411,9 +1463,14 @@ struct transcribe_capabilities {
      * support and what data does it expose for them."
      *
      *   supports_language_detect: gates the languages[] array's role.
-     *     False means the autodetect path is unavailable; the listed
-     *     languages (if any) are still the model's supported set when
-     *     the caller passes a hint via transcribe_run_params::language.
+     *     True means the model transcribes any listed language without
+     *     a hint (language NULL). It does not promise that
+     *     transcribe_detected_language reports the language: families
+     *     that detect implicitly (parakeet v3, nemotron-labs-unified)
+     *     leave it empty. False means the autodetect path is
+     *     unavailable; the listed languages (if any) are still the
+     *     model's supported set when the caller passes a hint via
+     *     transcribe_run_params::language.
      *
      *   supports_translate: gates TRANSCRIBE_TASK_TRANSLATE on
      *     transcribe_run_params, plus the meaning of
@@ -1610,6 +1667,11 @@ TRANSCRIBE_API transcribe_status transcribe_model_get_capabilities(const struct 
  *
  *   TRANSCRIPT_PREFIX    transcribe_run_params::prefix is honored.
  *
+ *   TRANSCRIPT_STYLE     transcribe_run_params::transcript_style selects
+ *                        a verbatim or a clean transcript. Non-DEFAULT
+ *                        transcript_style against a model where this
+ *                        returns false emits a WARN and proceeds.
+ *
  * Returns false on NULL model or unknown feature enum.
  */
 typedef enum {
@@ -1624,9 +1686,10 @@ typedef enum {
     TRANSCRIBE_FEATURE_CONTEXT_PROMPT       = 8,
     TRANSCRIBE_FEATURE_INSTRUCT             = 9,
     TRANSCRIBE_FEATURE_TRANSCRIPT_PREFIX    = 10,
+    TRANSCRIBE_FEATURE_TRANSCRIPT_STYLE     = 11,
     /* transcribe_run_params::allowed_languages restricts automatic language
      * detection (see transcribe_run_params). */
-    TRANSCRIBE_FEATURE_LANGUAGE_ALLOWLIST   = 11,
+    TRANSCRIBE_FEATURE_LANGUAGE_ALLOWLIST   = 12,
 } transcribe_feature;
 
 TRANSCRIBE_API bool transcribe_model_supports(const struct transcribe_model * model, transcribe_feature feature);
@@ -2894,8 +2957,9 @@ TRANSCRIBE_API int                       transcribe_n_tokens(const struct transc
  *   - the caller passed an explicit `params->language` hint (the
  *     library does not echo hints back through this field; callers
  *     already know what they asked for), or
- *   - the model does not support language detection (English-only
- *     Whispers, families without an LID head), or
+ *   - the model does not report a detected language (English-only
+ *     Whispers, families without an LID head or language tags, even
+ *     when supports_language_detect is true), or
  *   - the family's LID head produced a non-language sentinel for this
  *     audio (e.g. SenseVoice's <|nospeech|>).
  *

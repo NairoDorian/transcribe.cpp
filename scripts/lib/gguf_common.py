@@ -178,6 +178,10 @@ def reference_dtype_for(
     Keep this in sync with tools/transcribe-quantize/policy.cpp.
     """
     # Norm bucket.
+    # cohere_v2 word-timestamp heads (CTC head, word boundary head): F32
+    # whatever their shape, conv kernels included (bf16 moves boundaries).
+    if name.startswith("ts.ctc.") or name.startswith("ts.boundary."):
+        return GGMLQuantizationType.F32
     if name.endswith(".bias"):
         return GGMLQuantizationType.F32
     if ".bn." in name:
@@ -211,6 +215,9 @@ def reference_dtype_for(
         return GGMLQuantizationType.F32
     # Smart Turn: classifier LayerNorm scale and the one-row projections.
     if name in ("head.cls.1.weight", "head.pool.2.weight", "head.cls.6.weight"):
+        return GGMLQuantizationType.F32
+    # Nemotron-3-Diarization learned AOSC silence embedding (1-D, d_model).
+    if name == "diar.sil_emb":
         return GGMLQuantizationType.F32
 
     # Conv bucket (pointwise + depthwise + 2D).

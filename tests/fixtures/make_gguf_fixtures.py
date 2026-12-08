@@ -99,6 +99,15 @@ Fixtures emitted (see emit_fixtures for the full list):
                               enc_dec_proj + N_dec Transformer blocks
                               with self/cross-attention + tied head.
 
+  arch_cohere_v2_minimal.gguf -- a structurally complete minimal Cohere
+                              Transcribe 2.0 model: cohere_v2 arch, every
+                              stt.cohere_v2.* / stt.frontend.* / tokenizer
+                              KV the loader requires (22-token BPE vocab,
+                              one-unit charsmap) and every tensor
+                              build_weights binds (2 encoder layers with two
+                              subsampling stages, 1 decoder layer, CTC and
+                              boundary heads), all F32 at toy dims.
+
 Run:
 
     uv run tests/fixtures/make_gguf_fixtures.py [output_dir]
@@ -123,6 +132,7 @@ GGUF_VERSION = 3
 GGUF_DEFAULT_ALIGNMENT = 32
 
 # gguf_type enum values (only the ones we use).
+GGUF_TYPE_UINT8   = 0
 GGUF_TYPE_UINT32  = 4
 GGUF_TYPE_INT32   = 5
 GGUF_TYPE_FLOAT32 = 6
@@ -791,6 +801,258 @@ def _granite5_ctc_tensors() -> list[Tensor]:
             n_elem *= dim
         tensors.append(Tensor(name, ne, GGML_TYPE_F32, _f32_seq(n_elem, idx)))
     return tensors
+
+
+# ---------------------------------------------------------------------------
+# Toy GigaAM-v4 (Zapformer encoder + RNN-T head) hparams + tensor catalog
+# ---------------------------------------------------------------------------
+#
+# Mirrors the KV block and tensor table scripts/convert-gigaam-v4.py writes,
+# at toy dims: three stages at downsampling 1, 2, 1 (1 or the largest factor,
+# as read_gigaam_hparams requires), one qdim for every stage, conv kernels
+# 3, 0 (no conv module) and 3. Pinned by transcribe_gigaam_smoke, which also
+# loads one mutant per stage-geometry rejection in read_gigaam_hparams; each
+# mutant differs from this dict in one field (see GIGAAM_V4_MUTANTS).
+
+GIGAAM_V4_HP = {
+    "d_model":           8,
+    "feat_in":           8,
+    "causal_frontend":   True,
+    "frontend_channels": [2, 4, 4],
+    "stage_layers":      [1, 1, 1],
+    "stage_dims":        [8, 12, 8],
+    "stage_heads":       [2, 2, 2],
+    "stage_qdim":        [4, 4, 4],
+    "stage_vdim":        [4, 6, 4],
+    "stage_ff_mult":     [2, 2, 2],
+    "stage_conv_kernel": [3, 0, 3],
+    "stage_downsampling": [1, 2, 1],
+    "encoder_type":      "zapformer",
+    "pred_hidden":       4,
+    "pred_n_layers":     1,
+    # The converter appends <blank> to the SentencePiece vocab, so
+    # num_classes == vocab size and blank == the last id (TOY_VOCAB[15]).
+    "vocab":             16,
+    "joint_hidden":      4,
+    "fe_num_mels":       8,
+    "fe_sample_rate":    16000,
+    "fe_n_fft":          64,
+    "fe_win_length":     64,
+    "fe_hop_length":     32,
+}
+
+
+def _gigaam_v4_hparams_kv(hp: dict, short_array: str | None = None) -> list[bytes]:
+    """stt.gigaam.* / stt.frontend.* KV block. `short_array`, when given,
+    names a stage_* array emitted one entry short."""
+    n_stages = len(hp["stage_layers"])
+
+    def arr(key: str) -> list:
+        v = list(hp[key])
+        return v[:-1] if key == short_array else v
+
+    kvs = [
+        _pack_kv_string("stt.gigaam.head_kind", "rnnt"),
+        _pack_kv_string("stt.gigaam.encoder.type", hp["encoder_type"]),
+        _pack_kv_uint32("stt.gigaam.encoder.n_layers", sum(hp["stage_layers"])),
+        _pack_kv_uint32("stt.gigaam.encoder.d_model", hp["d_model"]),
+        _pack_kv_uint32("stt.gigaam.encoder.feat_in", hp["feat_in"]),
+        _pack_kv_uint32("stt.gigaam.encoder.subsampling_factor", 4),
+        _pack_kv_bool("stt.gigaam.encoder.causal_frontend", hp["causal_frontend"]),
+        _pack_kv_array_int32("stt.gigaam.encoder.frontend_channels", hp["frontend_channels"]),
+    ]
+    for key in ("stage_layers", "stage_dims", "stage_heads", "stage_qdim", "stage_vdim",
+                "stage_ff_mult", "stage_conv_kernel", "stage_downsampling"):
+        kvs.append(_pack_kv_array_int32(f"stt.gigaam.encoder.{key}", arr(key)))
+    kvs.append(_pack_kv_array_float32("stt.gigaam.encoder.stage_input_scales", [1.0] * n_stages))
+    for s in range(n_stages):
+        kvs.append(_pack_kv_array_float32(
+            f"stt.gigaam.encoder.stage_{s}.residual_scales",
+            [1.0] + [0.5] * hp["stage_layers"][s]))
+    kvs += [
+        _pack_kv_float32("stt.gigaam.encoder.out_norm.scale", 0.2),
+        _pack_kv_float32("stt.gigaam.encoder.out_norm.eps", 0.1),
+        _pack_kv_float32("stt.gigaam.encoder.rope_base", 10000.0),
+        _pack_kv_uint32("stt.gigaam.predictor.hidden", hp["pred_hidden"]),
+        _pack_kv_uint32("stt.gigaam.predictor.n_layers", hp["pred_n_layers"]),
+        _pack_kv_uint32("stt.gigaam.predictor.vocab", hp["vocab"]),
+        _pack_kv_uint32("stt.gigaam.joint.hidden", hp["joint_hidden"]),
+        _pack_kv_uint32("stt.gigaam.joint.num_classes", hp["vocab"]),
+        _pack_kv_string("stt.gigaam.joint.activation", "relu"),
+        _pack_kv_string("stt.frontend.type", "mel"),
+        _pack_kv_uint32("stt.frontend.num_mels", hp["fe_num_mels"]),
+        _pack_kv_uint32("stt.frontend.sample_rate", hp["fe_sample_rate"]),
+        _pack_kv_uint32("stt.frontend.n_fft", hp["fe_n_fft"]),
+        _pack_kv_uint32("stt.frontend.win_length", hp["fe_win_length"]),
+        _pack_kv_uint32("stt.frontend.hop_length", hp["fe_hop_length"]),
+        _pack_kv_string("stt.frontend.window", "hann_periodic"),
+        _pack_kv_string("stt.frontend.normalize", "none"),
+        _pack_kv_float32("stt.frontend.dither", 0.0),
+        _pack_kv_float32("stt.frontend.pre_emphasis", 0.0),
+        _pack_kv_float32("stt.frontend.f_min", 0.0),
+        _pack_kv_float32("stt.frontend.f_max", 8000.0),
+        _pack_kv_bool("stt.frontend.center", False),
+        _pack_kv_string("stt.frontend.mel_norm", "htk"),
+        _pack_kv_float32("stt.frontend.log_clamp_min", 1e-9),
+        _pack_kv_float32("stt.frontend.log_clamp_max", 1e9),
+    ]
+    if hp.get("language_codes"):
+        kvs.extend([
+            _pack_kv_string("stt.gigaam.encoder.activation", "swish"),
+            _pack_kv_array_string("stt.gigaam.language.codes", hp["language_codes"]),
+            _pack_kv_uint32("stt.gigaam.language.embedding_dim", 4),
+            _pack_kv_array_int32("stt.gigaam.language.film_layers", [0]),
+            _pack_kv_int32("stt.gigaam.rnnt.max_symbols", 3),
+        ])
+    return kvs
+
+
+def _gigaam_v4_tensor_descriptors(hp: dict) -> list[tuple[str, list[int]]]:
+    """Tensor table in the converter's order, as ggml ne (reversed numpy
+    shape): a linear weight is [in, out], a conv2d weight [kw, kh, in, out]."""
+    d = hp["d_model"]
+    c0, c1, c2 = hp["frontend_channels"]
+    cn_k = 3 if hp["causal_frontend"] else 7
+    f_out = (((hp["feat_in"] - 1) // 2) - 1) // 2
+    out: list[tuple[str, list[int]]] = [
+        ("frontend.mel_filterbank", [hp["fe_n_fft"] // 2 + 1, hp["fe_num_mels"]]),
+        ("frontend.window", [hp["fe_win_length"]]),
+        ("enc.frontend.conv.0.weight", [3, 3, 1, c0]),
+        ("enc.frontend.conv.0.bias", [c0]),
+        ("enc.frontend.conv.1.weight", [3, 3, c0, c1]),
+        ("enc.frontend.conv.1.bias", [c1]),
+        ("enc.frontend.conv.2.weight", [3, 3, c1, c2]),
+        ("enc.frontend.conv.2.bias", [c2]),
+        ("enc.frontend.convnext.conv.dw.weight", [cn_k, cn_k, 1, c2]),
+        ("enc.frontend.convnext.conv.dw.bias", [c2]),
+        ("enc.frontend.convnext.conv.pw1.weight", [1, 1, c2, 3 * c2]),
+        ("enc.frontend.convnext.conv.pw1.bias", [3 * c2]),
+        ("enc.frontend.convnext.conv.pw2.weight", [1, 1, 3 * c2, c2]),
+        ("enc.frontend.convnext.conv.pw2.bias", [c2]),
+        ("enc.frontend.out.weight", [c2 * f_out, d]),
+        ("enc.frontend.out.bias", [d]),
+    ]
+    for s in range(len(hp["stage_layers"])):
+        in_dim = hp["stage_downsampling"][s] * d
+        sd = hp["stage_dims"][s]
+        dff = sd * hp["stage_ff_mult"][s]
+        dq = hp["stage_heads"][s] * hp["stage_qdim"][s]
+        dv = hp["stage_heads"][s] * hp["stage_vdim"][s]
+        k = hp["stage_conv_kernel"][s]
+        p = f"enc.stages.{s}"
+        out += [
+            (f"{p}.proj.weight", [in_dim, sd]),
+            (f"{p}.proj_out.weight", [sd, in_dim]),
+        ]
+        for l in range(hp["stage_layers"][s]):
+            lp = f"{p}.layers.{l}"
+            out += [
+                (f"{lp}.ff1.in.weight", [sd, dff]),
+                (f"{lp}.ff1.in.bias", [dff]),
+                (f"{lp}.ff1.out.weight", [dff, sd]),
+                (f"{lp}.ff1.out.bias", [sd]),
+                (f"{lp}.attn.in_norm.weight", [sd]),
+                (f"{lp}.attn.qk_in.weight", [sd, 2 * dq]),
+                (f"{lp}.attn.qk_in.bias", [2 * dq]),
+                (f"{lp}.attn.vg_in.weight", [sd, 3 * dv]),
+                (f"{lp}.attn.vg_in.bias", [3 * dv]),
+                (f"{lp}.attn.out.weight", [dv, sd]),
+                (f"{lp}.attn.out.bias", [sd]),
+            ]
+            if k > 0:
+                out += [
+                    (f"{lp}.conv_in.weight", [sd, 2 * sd]),
+                    (f"{lp}.conv_in.bias", [2 * sd]),
+                    (f"{lp}.conv.dw.weight", [k, 1, sd]),
+                    (f"{lp}.conv.dw.bias", [sd]),
+                    (f"{lp}.conv.weighted_mean.weight", [sd]),
+                    (f"{lp}.conv_out.weight", [sd, sd]),
+                    (f"{lp}.conv_out.bias", [sd]),
+                    (f"{lp}.ff2.in.weight", [sd, dff]),
+                    (f"{lp}.ff2.in.bias", [dff]),
+                    (f"{lp}.ff2.out.weight", [dff, sd]),
+                    (f"{lp}.ff2.out.bias", [sd]),
+                ]
+            out.append((f"{lp}.out_norm.weight", [sd]))
+    ph = hp["pred_hidden"]
+    jh = hp["joint_hidden"]
+    out.append(("pred.embed.weight", [ph, hp["vocab"]]))
+    for i in range(hp["pred_n_layers"]):
+        out += [
+            (f"pred.lstm.{i}.Wx", [ph, 4 * ph]),
+            (f"pred.lstm.{i}.Wh", [ph, 4 * ph]),
+            (f"pred.lstm.{i}.bias", [4 * ph]),
+        ]
+    out += [
+        ("joint.enc.weight", [d, jh]),
+        ("joint.enc.bias", [jh]),
+        ("joint.pred.weight", [ph, jh]),
+        ("joint.pred.bias", [jh]),
+        ("joint.out.weight", [jh, hp["vocab"]]),
+        ("joint.out.bias", [hp["vocab"]]),
+    ]
+    if hp.get("language_codes"):
+        out += [
+            ("lang.embed.weight", [4, 3]),
+            ("lang.film.0.weight", [4, 2 * d]), ("lang.film.0.bias", [2 * d]),
+            ("lang.fusion.0.weight", [d, d]), ("lang.fusion.0.emb.weight", [4, d]),
+            ("lang.fusion.0.bias", [d]), ("lang.fusion.1.weight", [d, d]), ("lang.fusion.1.bias", [d]),
+        ]
+    return out
+
+
+def _gigaam_v4_tensors(hp: dict) -> list[Tensor]:
+    # Small values keep the toy graph finite if a test runs it: element j
+    # of tensor i is 0.01 * ((i + j) % 7 - 3).
+    tensors: list[Tensor] = []
+    for idx, (name, ne) in enumerate(_gigaam_v4_tensor_descriptors(hp)):
+        n_elem = 1
+        for dim in ne:
+            n_elem *= dim
+        values = [0.01 * ((idx + j) % 7 - 3) for j in range(n_elem)]
+        tensors.append(Tensor(name, ne, GGML_TYPE_F32, _f32_bytes(values)))
+    return tensors
+
+
+def _with_stage(hp: dict, key: str, stage: int, value: int) -> dict:
+    out = {**hp, key: list(hp[key])}
+    out[key][stage] = value
+    return out
+
+
+# One mutant per stage-geometry rejection in read_gigaam_hparams. Each entry
+# is (file suffix, hparams, stage array emitted one entry short). The KV check
+# fails before tensors are bound; tensors follow the mutated hparams where
+# that gives a well-formed table, else the valid ones.
+GIGAAM_V4_MUTANTS: list[tuple[str, dict, str | None]] = [
+    ("odd_qdim", _with_stage(GIGAAM_V4_HP, "stage_qdim", 1, 3), None),
+    ("even_conv_kernel", _with_stage(GIGAAM_V4_HP, "stage_conv_kernel", 2, 4), None),
+    ("zero_downsampling", _with_stage(GIGAAM_V4_HP, "stage_downsampling", 1, 0), None),
+    # 1, 2, 4: the 2 is neither 1 nor the largest factor.
+    ("intermediate_downsampling", _with_stage(GIGAAM_V4_HP, "stage_downsampling", 2, 4), None),
+    ("mixed_qdim", _with_stage(GIGAAM_V4_HP, "stage_qdim", 2, 6), None),
+    ("symmetric_frontend", {**GIGAAM_V4_HP, "causal_frontend": False}, None),
+    ("short_stage_array", GIGAAM_V4_HP, "stage_dims"),
+    ("squeezeformer", {**GIGAAM_V4_HP, "encoder_type": "squeezeformer"}, None),
+]
+
+
+def _gigaam_v4_gguf(hp: dict, tokenizer_kv: list[bytes], short_array: str | None = None) -> bytes:
+    tensor_hp = hp if min(hp["stage_downsampling"]) > 0 else GIGAAM_V4_HP
+    return _build_full_gguf(
+        GGUF_MAGIC,
+        [
+            _pack_kv_string("general.architecture", "gigaam"),
+            _pack_kv_string("stt.variant", "gigaam-v4-toy-rnnt"),
+            _pack_kv_bool("stt.capability.translate", False),
+            _pack_kv_bool("stt.capability.lang_detect", False),
+            _pack_kv_bool("stt.capability.streaming", False),
+            _pack_kv_array_string("general.languages", hp.get("language_codes", ["ru", "en"])),
+            *tokenizer_kv,
+            *_gigaam_v4_hparams_kv(hp, short_array),
+        ],
+        _gigaam_v4_tensors(tensor_hp),
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -1959,6 +2221,267 @@ TOY_TOKEN_TYPES = [
 ]
 
 
+# ---------------------------------------------------------------------------
+# Toy cohere_v2 (Cohere Transcribe 2.0) hparams + tensor catalog
+# ---------------------------------------------------------------------------
+#
+# Every KV read_hparams() / TextProcessor::load() requires, at toy dims that
+# pass their cross-field checks, and every tensor build_weights() binds (all
+# F32), so a full load walks the whole weights phase on the CPU. Two
+# subsampling stages (factor 4) so the depthwise + pointwise stage is bound.
+
+COHERE_V2_HP = {
+    "enc_n_layers": 2, "enc_d_model": 8, "enc_n_heads": 2, "enc_head_dim": 4, "enc_d_ff": 16,
+    "enc_conv_kernel": 3, "sub_factor": 4, "sub_channels": 2, "sub_kernel": 3, "sub_stride": 2,
+    "n_mels": 8,
+    "dec_n_layers": 1, "dec_d_model": 8, "dec_n_heads": 2, "dec_n_kv_heads": 1, "dec_head_dim": 4,
+    "dec_d_ff": 16,
+    "ctc_n_classes": 6, "wbh_hidden": 4, "wbh_kernel": 3, "wbh_dilations": [1, 2], "wbh_mel_kernel": 3,
+    "fe_n_fft": 16, "fe_win_length": 8, "fe_hop_length": 4,
+}
+
+# (piece, token_type): 1 normal, 2 unknown, 3 control.
+COHERE_V2_VOCAB = [
+    ("<unk>", 2), ("<|nospeech|>", 3), ("<pad>", 3), ("<|endoftext|>", 3),
+    ("<|startoftranscript|>", 3), ("<|pnc|>", 3), ("<|startofcontext|>", 3),
+    ("<|en|>", 3), ("<|de|>", 3), ("<|unklang|>", 3), ("<|verbatim|>", 3), ("<|clean|>", 3),
+    ("\u2581", 1), ("h", 1), ("e", 1), ("l", 1), ("o", 1), ("w", 1), ("r", 1), ("d", 1),
+    ("lo", 1), ("\u2581h", 1),
+]
+COHERE_V2_MERGES = ["l o", "\u2581 h"]
+
+
+def _pack_kv_array_uint8(key: str, values: bytes) -> bytes:
+    return (
+        _pack_string(key)
+        + struct.pack("<i", GGUF_TYPE_ARRAY)
+        + struct.pack("<i", GGUF_TYPE_UINT8)
+        + struct.pack("<Q", len(values))
+        + bytes(values)
+    )
+
+
+def _cohere_v2_kv() -> list[bytes]:
+    hp = COHERE_V2_HP
+    pieces = [p for p, _ in COHERE_V2_VOCAB]
+    tid = {p: i for i, p in enumerate(pieces)}
+    # CTC labels: specials -2 (no label), <unk> 0, normal pieces 0..n_classes-2.
+    to_label = [0 if t == 2 else (-2 if t == 3 else i % (hp["ctc_n_classes"] - 1))
+                for i, (_, t) in enumerate(COHERE_V2_VOCAB)]
+    E, D, P, T = ("stt.cohere_v2.encoder.", "stt.cohere_v2.decoder.", "stt.cohere_v2.prompt.",
+                  "stt.cohere_v2.ts.")
+    return [
+        _pack_kv_string("general.architecture", "cohere_v2"),
+        _pack_kv_string("general.name", "Cohere Transcribe 2.0 toy"),
+        _pack_kv_string("stt.variant", "cohere-transcribe-2.0-toy"),
+        _pack_kv_array_string("general.languages", ["en", "de"]),
+        _pack_kv_bool("stt.capability.translate", False),
+        _pack_kv_bool("stt.capability.lang_detect", True),
+        _pack_kv_bool("stt.capability.streaming", False),
+        _pack_kv_bool("stt.capability.speaker_diarization", False),
+        _pack_kv_bool("stt.capability.timestamps", True),
+        _pack_kv_bool("stt.capability.word_timestamps", True),
+        # Frontend.
+        _pack_kv_string("stt.frontend.type", "mel"),
+        _pack_kv_uint32("stt.frontend.num_mels", hp["n_mels"]),
+        _pack_kv_uint32("stt.frontend.sample_rate", 16000),
+        _pack_kv_uint32("stt.frontend.n_fft", hp["fe_n_fft"]),
+        _pack_kv_uint32("stt.frontend.win_length", hp["fe_win_length"]),
+        _pack_kv_uint32("stt.frontend.hop_length", hp["fe_hop_length"]),
+        _pack_kv_string("stt.frontend.window", "hann"),
+        _pack_kv_string("stt.frontend.normalize", "per_feature"),
+        _pack_kv_float32("stt.frontend.dither", 0.0),
+        _pack_kv_float32("stt.frontend.pre_emphasis", 0.97),
+        _pack_kv_float32("stt.frontend.f_min", 0.0),
+        _pack_kv_float32("stt.frontend.f_max", 8000.0),
+        _pack_kv_string("stt.frontend.pad_mode", "constant"),
+        # Tokenizer (BPE over a toy vocab; a one-unit charsmap trie that
+        # matches nothing).
+        _pack_kv_string("tokenizer.ggml.model", "bpe"),
+        _pack_kv_array_string("tokenizer.ggml.tokens", pieces),
+        _pack_kv_array_int32("tokenizer.ggml.token_type", [t for _, t in COHERE_V2_VOCAB]),
+        _pack_kv_array_string("tokenizer.ggml.merges", COHERE_V2_MERGES),
+        _pack_kv_array_uint8("tokenizer.ggml.precompiled_charsmap", struct.pack("<II", 4, 0)),
+        _pack_kv_uint32("tokenizer.ggml.unknown_token_id", tid["<unk>"]),
+        _pack_kv_uint32("tokenizer.ggml.bos_token_id", tid["<|startoftranscript|>"]),
+        _pack_kv_uint32("tokenizer.ggml.eos_token_id", tid["<|endoftext|>"]),
+        _pack_kv_uint32("tokenizer.ggml.padding_token_id", tid["<pad>"]),
+        _pack_kv_array_int32("stt.cohere_v2.ctc.token_to_label", to_label),
+        # Encoder.
+        _pack_kv_uint32(E + "n_layers", hp["enc_n_layers"]),
+        _pack_kv_uint32(E + "d_model", hp["enc_d_model"]),
+        _pack_kv_uint32(E + "n_heads", hp["enc_n_heads"]),
+        _pack_kv_uint32(E + "head_dim", hp["enc_head_dim"]),
+        _pack_kv_uint32(E + "d_ff", hp["enc_d_ff"]),
+        _pack_kv_string(E + "ffn_act", "swiglu_silu"),
+        _pack_kv_bool(E + "mlp_bias", True),
+        _pack_kv_float32(E + "ffn_residual_scale", 0.5),
+        _pack_kv_string(E + "norm", "rms_norm"),
+        _pack_kv_float32(E + "rms_norm_eps", 1e-6),
+        _pack_kv_bool(E + "attention_bias", False),
+        _pack_kv_bool(E + "attention_output_bias", True),
+        _pack_kv_bool(E + "qk_norm", True),
+        _pack_kv_float32(E + "rope_theta", 10000.0),
+        _pack_kv_string(E + "rope_style", "neox"),
+        _pack_kv_uint32(E + "max_position_embeddings", 64),
+        _pack_kv_uint32(E + "conv_kernel", hp["enc_conv_kernel"]),
+        _pack_kv_bool(E + "conv_bias", True),
+        _pack_kv_string(E + "conv_act", "silu"),
+        _pack_kv_float32(E + "conv_bn_eps", 1e-5),
+        _pack_kv_uint32(E + "subsampling_factor", hp["sub_factor"]),
+        _pack_kv_uint32(E + "subsampling_channels", hp["sub_channels"]),
+        _pack_kv_uint32(E + "subsampling_kernel", hp["sub_kernel"]),
+        _pack_kv_uint32(E + "subsampling_stride", hp["sub_stride"]),
+        _pack_kv_string(E + "subsampling_act", "silu"),
+        _pack_kv_uint32(E + "num_mel_bins", hp["n_mels"]),
+        # Decoder.
+        _pack_kv_uint32(D + "n_layers", hp["dec_n_layers"]),
+        _pack_kv_uint32(D + "d_model", hp["dec_d_model"]),
+        _pack_kv_uint32(D + "n_heads", hp["dec_n_heads"]),
+        _pack_kv_uint32(D + "n_kv_heads", hp["dec_n_kv_heads"]),
+        _pack_kv_uint32(D + "head_dim", hp["dec_head_dim"]),
+        _pack_kv_uint32(D + "cross_n_heads", hp["dec_n_heads"]),
+        _pack_kv_uint32(D + "d_ff", hp["dec_d_ff"]),
+        _pack_kv_bool(D + "mlp_bias", False),
+        _pack_kv_bool(D + "attention_bias", False),
+        _pack_kv_float32(D + "rms_norm_eps", 1e-6),
+        _pack_kv_float32(D + "rope_theta", 10000.0),
+        _pack_kv_string(D + "rope_style", "neox"),
+        _pack_kv_uint32(D + "max_position_embeddings", 64),
+        _pack_kv_uint32(D + "encoder_d_model", hp["enc_d_model"]),
+        _pack_kv_bool(D + "tied_head", True),
+        _pack_kv_uint32(D + "vocab_size", len(COHERE_V2_VOCAB)),
+        _pack_kv_uint32("stt.cohere_v2.decoder_start_token_id", tid["\u2581"]),
+        _pack_kv_uint32("stt.cohere_v2.generation.max_length", 16),
+        # Prompt.
+        _pack_kv_array_int32(P + "prefix_token_ids",
+                             [tid["\u2581"], tid["<|startofcontext|>"], tid["<|startoftranscript|>"],
+                              tid["<|pnc|>"]]),
+        _pack_kv_array_string(P + "languages", ["de", "en"]),
+        _pack_kv_array_int32(P + "language_token_ids", [tid["<|de|>"], tid["<|en|>"]]),
+        _pack_kv_uint32(P + "auto_language_token_id", tid["<|unklang|>"]),
+        _pack_kv_array_string(P + "transcript_styles", ["verbatim", "clean"]),
+        _pack_kv_array_int32(P + "transcript_style_token_ids", [tid["<|verbatim|>"], tid["<|clean|>"]]),
+        _pack_kv_string(P + "default_transcript_style", "verbatim"),
+        _pack_kv_array_string("stt.cohere_v2.no_space_languages", ["ja", "zh"]),
+        # Long-form chunker.
+        _pack_kv_float32("stt.cohere_v2.chunk.max_audio_clip_s", 35.0),
+        _pack_kv_float32("stt.cohere_v2.chunk.overlap_s", 5.0),
+        _pack_kv_uint32("stt.cohere_v2.chunk.energy_window_samples", 1600),
+        # Word-timestamp heads.
+        _pack_kv_uint32(T + "ctc.layer", 0),
+        _pack_kv_uint32(T + "ctc.n_classes", hp["ctc_n_classes"]),
+        _pack_kv_uint32(T + "boundary.layer", 1),
+        _pack_kv_uint32(T + "boundary.hidden_size", hp["wbh_hidden"]),
+        _pack_kv_uint32(T + "boundary.kernel_size", hp["wbh_kernel"]),
+        _pack_kv_array_int32(T + "boundary.dilations", hp["wbh_dilations"]),
+        _pack_kv_uint32(T + "boundary.mel_proj_kernel", hp["wbh_mel_kernel"]),
+        _pack_kv_uint32(T + "boundary.group_norm_groups", 1),
+        _pack_kv_float32(T + "boundary.group_norm_eps", 1e-5),
+        _pack_kv_string(T + "boundary.act", "gelu_erf"),
+        _pack_kv_uint32(T + "subsampling_factor", hp["sub_factor"]),
+        _pack_kv_uint32(T + "window_frames", 48),
+        _pack_kv_float32(T + "penalty", 0.05),
+        _pack_kv_uint32(T + "min_duration_frames", 6),
+        _pack_kv_uint32("stt.cohere_v2.ctc.blank_id", hp["ctc_n_classes"] - 1),
+    ]
+
+
+def _cohere_v2_tensor_descriptors() -> list[tuple[str, list[int]]]:
+    hp = COHERE_V2_HP
+    C, k, d, ff = hp["sub_channels"], hp["sub_kernel"], hp["enc_d_model"], hp["enc_d_ff"]
+    hd, kc, D = hp["enc_head_dim"], hp["enc_conv_kernel"], hp["dec_d_model"]
+    qd = hp["dec_n_heads"] * hp["dec_head_dim"]
+    kvd = hp["dec_n_kv_heads"] * hp["dec_head_dim"]
+    dhd, dff, V, H = hp["dec_head_dim"], hp["dec_d_ff"], len(COHERE_V2_VOCAB), hp["wbh_hidden"]
+    n_stages = int(math.log2(hp["sub_factor"]))
+    freq = hp["n_mels"]
+    for _ in range(n_stages):
+        freq = (freq + 2 * ((k - 1) // 2) - k) // hp["sub_stride"] + 1
+
+    out: list[tuple[str, list[int]]] = [
+        ("frontend.mel_filterbank", [hp["fe_n_fft"] // 2 + 1, hp["n_mels"]]),
+        ("frontend.window", [hp["fe_win_length"]]),
+        ("enc.pre_encode.conv.0.weight", [k, k, 1, C]),
+        ("enc.pre_encode.conv.0.bias", [C]),
+    ]
+    for s in range(n_stages - 1):
+        idw, ipw = 3 * (s + 1) - 1, 3 * (s + 1)
+        out += [
+            (f"enc.pre_encode.conv.{idw}.weight", [k, k, 1, C]),
+            (f"enc.pre_encode.conv.{idw}.bias", [C]),
+            (f"enc.pre_encode.conv.{ipw}.weight", [1, 1, C, C]),
+            (f"enc.pre_encode.conv.{ipw}.bias", [C]),
+        ]
+    out += [("enc.pre_encode.out.weight", [C * freq, d]), ("enc.pre_encode.out.bias", [d])]
+    for i in range(hp["enc_n_layers"]):
+        b = f"enc.blocks.{i}."
+        for f in ("ff1", "ff2"):
+            out += [
+                (b + f"norm_{f}.weight", [d]),
+                (b + f"{f}.gate_proj.weight", [d, ff]), (b + f"{f}.up_proj.weight", [d, ff]),
+                (b + f"{f}.gate_proj.bias", [ff]), (b + f"{f}.up_proj.bias", [ff]),
+                (b + f"{f}.down_proj.weight", [ff, d]), (b + f"{f}.down_proj.bias", [d]),
+            ]
+        out += [
+            (b + "norm_attn.weight", [d]),
+            (b + "attn.linear_q.weight", [d, d]), (b + "attn.linear_k.weight", [d, d]),
+            (b + "attn.linear_v.weight", [d, d]), (b + "attn.linear_out.weight", [d, d]),
+            (b + "attn.linear_out.bias", [d]),
+            (b + "attn.q_norm.weight", [hd]), (b + "attn.k_norm.weight", [hd]),
+            (b + "norm_conv.weight", [d]),
+            (b + "conv.pointwise1.weight", [d, 2 * d]), (b + "conv.pointwise1.bias", [2 * d]),
+            (b + "conv.depthwise.weight", [kc, 1, d]), (b + "conv.depthwise.bias", [d]),
+            (b + "conv.bn.weight", [d]), (b + "conv.bn.bias", [d]),
+            (b + "conv.bn.running_mean", [d]), (b + "conv.bn.running_var", [d]),
+            (b + "conv.pointwise2.weight", [d, d]), (b + "conv.pointwise2.bias", [d]),
+        ]
+    out += [
+        ("enc.final_norm.weight", [d]),
+        ("enc_dec_proj.weight", [d, D]),
+        ("dec.embed.token.weight", [D, V]),
+    ]
+    for i in range(hp["dec_n_layers"]):
+        b = f"dec.blocks.{i}."
+        out += [
+            (b + "norm_self.weight", [D]),
+            (b + "self_attn.q.weight", [D, qd]), (b + "self_attn.k.weight", [D, kvd]),
+            (b + "self_attn.v.weight", [D, kvd]), (b + "self_attn.out.weight", [qd, D]),
+            (b + "self_attn.q_norm.weight", [dhd]), (b + "self_attn.k_norm.weight", [dhd]),
+            (b + "norm_cross.weight", [D]),
+            (b + "cross_attn.q.weight", [D, qd]), (b + "cross_attn.k.weight", [D, qd]),
+            (b + "cross_attn.v.weight", [D, qd]), (b + "cross_attn.out.weight", [qd, D]),
+            (b + "cross_attn.q_norm.weight", [dhd]), (b + "cross_attn.k_norm.weight", [dhd]),
+            (b + "norm_ff.weight", [D]),
+            (b + "ffn.gate_proj.weight", [D, dff]), (b + "ffn.up_proj.weight", [D, dff]),
+            (b + "ffn.down_proj.weight", [dff, D]),
+        ]
+    out += [
+        ("dec.final_norm.weight", [D]),
+        ("ts.ctc.weight", [d, hp["ctc_n_classes"]]), ("ts.ctc.bias", [hp["ctc_n_classes"]]),
+        ("ts.boundary.enc_proj.weight", [d, H]), ("ts.boundary.enc_proj.bias", [H]),
+        ("ts.boundary.subframe_emb", [H, hp["sub_factor"]]),
+        ("ts.boundary.mel_proj.weight", [hp["wbh_mel_kernel"], hp["n_mels"], H]),
+        ("ts.boundary.mel_proj.bias", [H]),
+    ]
+    for j in range(len(hp["wbh_dilations"])):
+        b = f"ts.boundary.blocks.{j}."
+        out += [
+            (b + "norm.weight", [H]), (b + "norm.bias", [H]),
+            (b + "conv.weight", [hp["wbh_kernel"], H, H]), (b + "conv.bias", [H]),
+            (b + "pw.weight", [H, H]), (b + "pw.bias", [H]),
+        ]
+    out += [("ts.boundary.classifier.weight", [H, 2]), ("ts.boundary.classifier.bias", [2])]
+    return out
+
+
+def _cohere_v2_gguf() -> bytes:
+    tensors: list[Tensor] = []
+    for idx, (name, ne) in enumerate(_cohere_v2_tensor_descriptors()):
+        tensors.append(Tensor(name, ne, GGML_TYPE_F32, _f32_seq(math.prod(ne), idx)))
+    return _build_full_gguf(GGUF_MAGIC, _cohere_v2_kv(), tensors)
+
+
 def emit_fixtures(out_dir: Path) -> None:
     # Recognized architecture; no tokenizer payload. The Parakeet handler
     # rejects this with TRANSCRIBE_ERR_GGUF in 2B because tokenizer load
@@ -2093,6 +2616,51 @@ def emit_fixtures(out_dir: Path) -> None:
         ),
     )
 
+    # Prompt-conditioned variant (nemotron-3.5 / nemotron-labs-unified
+    # style). Same toy model plus a 4-slot one-hot language prompt MLP and
+    # a dictionary shaped like the real one: aliases sharing a slot with
+    # an advertised code (en-US/English -> en's slot 0), a region key on a
+    # different slot than its bare code (es-ES slot 1 vs es slot 2), and
+    # auto on its own slot. Advertises only "en" and "es", so the
+    # source-language gate must accept en-US/English/auto as aliases and
+    # reject es-ES (a slot no advertised language selects).
+    d_model     = PARAKEET_HP["enc_d_model"]
+    n_prompts   = 4
+    prompt_h    = 4
+    prompt_dict = [("en-US", 0), ("en", 0), ("English", 0), ("es-ES", 1), ("es", 2), ("auto", 3)]
+    prompt_descriptors = [
+        ("prompt.mlp.0.weight", [d_model + n_prompts, prompt_h]),
+        ("prompt.mlp.0.bias",   [prompt_h]),
+        ("prompt.mlp.2.weight", [prompt_h, d_model]),
+        ("prompt.mlp.2.bias",   [d_model]),
+    ]
+    prompt_tensors = [
+        Tensor(name, ne, GGML_TYPE_F32, _f32_seq(ne[0] * (ne[1] if len(ne) > 1 else 1), i))
+        for i, (name, ne) in enumerate(prompt_descriptors)
+    ]
+    _write(
+        out_dir / "tokenizer_minimal_prompt.gguf",
+        _build_full_gguf(
+            GGUF_MAGIC,
+            [
+                _pack_kv_string("general.architecture", "parakeet"),
+                _pack_kv_string("stt.variant", "rnnt-prompt-toy"),
+                _pack_kv_bool("stt.capability.lang_detect", True),
+                _pack_kv_array_string("general.languages", ["en", "es"]),
+                _pack_kv_uint32("stt.parakeet.prompt.num_prompts", n_prompts),
+                _pack_kv_uint32("stt.parakeet.prompt.hidden", prompt_h),
+                _pack_kv_string("stt.parakeet.prompt.field", "target_lang"),
+                _pack_kv_string("stt.parakeet.prompt.activation", "relu"),
+                _pack_kv_array_string("stt.parakeet.prompt.dictionary.locales", [k for k, _ in prompt_dict]),
+                _pack_kv_array_int32("stt.parakeet.prompt.dictionary.indices", [v for _, v in prompt_dict]),
+                _pack_kv_uint32("stt.parakeet.prompt.auto_id", 3),
+                *tokenizer_kv,
+                *parakeet_hparams_kv,
+            ],
+            parakeet_tensors + prompt_tensors,
+        ),
+    )
+
     # Streaming-capability variant. Same toy vocabulary, same hparams,
     # same tensor catalog as v2 — but adds stt.capability.streaming = true
     # to flip caps.supports_streaming on at the model surface. The
@@ -2211,6 +2779,43 @@ def emit_fixtures(out_dir: Path) -> None:
         ),
     )
 
+    # Prompt-conditioned buffered-streaming variant
+    # (nemotron-labs-unified-style): the buffered fixture's
+    # chunked_limited_with_rc menus plus the prompt fixture's dictionary and
+    # MLP. Exercises stream_begin's language gate and the offline
+    # full-attention switch (hparams_longform) on a unified-style model.
+    _write(
+        out_dir / "tokenizer_minimal_prompt_buffered.gguf",
+        _build_full_gguf(
+            GGUF_MAGIC,
+            [
+                _pack_kv_string("general.architecture", "parakeet"),
+                _pack_kv_string("stt.variant", "rnnt-prompt-buffered-toy"),
+                _pack_kv_bool("stt.capability.streaming", True),
+                _pack_kv_bool("stt.capability.lang_detect", True),
+                _pack_kv_array_string("general.languages", ["en", "es"]),
+                _pack_kv_string("stt.parakeet.encoder.att_context_style",
+                                "chunked_limited_with_rc"),
+                _pack_kv_array_int32(
+                    "stt.parakeet.encoder.att_chunk_left_choices",  [70]),
+                _pack_kv_array_int32(
+                    "stt.parakeet.encoder.att_chunk_chunk_choices", [1, 2, 7, 13]),
+                _pack_kv_array_int32(
+                    "stt.parakeet.encoder.att_chunk_right_choices", [0, 1, 2, 4, 7, 13]),
+                _pack_kv_uint32("stt.parakeet.prompt.num_prompts", n_prompts),
+                _pack_kv_uint32("stt.parakeet.prompt.hidden", prompt_h),
+                _pack_kv_string("stt.parakeet.prompt.field", "target_lang"),
+                _pack_kv_string("stt.parakeet.prompt.activation", "relu"),
+                _pack_kv_array_string("stt.parakeet.prompt.dictionary.locales", [k for k, _ in prompt_dict]),
+                _pack_kv_array_int32("stt.parakeet.prompt.dictionary.indices", [v for _, v in prompt_dict]),
+                _pack_kv_uint32("stt.parakeet.prompt.auto_id", 3),
+                *tokenizer_kv,
+                *parakeet_hparams_kv,
+            ],
+            parakeet_tensors + prompt_tensors,
+        ),
+    )
+
     # Granite Speech 5.0 TurboCTC minimal fixture. The tokenizer is
     # decode-only for this CTC family, so an empty merge table is legal.
     granite5_ctc_tokenizer_kv = [
@@ -2237,6 +2842,27 @@ def emit_fixtures(out_dir: Path) -> None:
             _granite5_ctc_tensors(),
         ),
     )
+
+    # GigaAM-v4 (Zapformer + RNN-T) minimal fixture plus one mutant per
+    # stage-geometry rejection; transcribe_gigaam_smoke loads them all.
+    gigaam_v4_tokenizer_kv = [
+        _pack_kv_string("tokenizer.ggml.model", "bpe"),
+        _pack_kv_array_string("tokenizer.ggml.tokens", TOY_VOCAB),
+        _pack_kv_array_float32("tokenizer.ggml.scores", TOY_SCORES),
+        _pack_kv_array_int32("tokenizer.ggml.token_type", TOY_TOKEN_TYPES),
+        _pack_kv_uint32("tokenizer.ggml.unknown_token_id", 0),
+        _pack_kv_uint32("tokenizer.ggml.bos_token_id", 1),
+        _pack_kv_uint32("tokenizer.ggml.eos_token_id", 2),
+        _pack_kv_uint32("tokenizer.ggml.blank_token_id", 15),
+    ]
+    _write(out_dir / "arch_gigaam_v4_minimal.gguf",
+           _gigaam_v4_gguf(GIGAAM_V4_HP, gigaam_v4_tokenizer_kv))
+    for suffix, codes in (("minimal", ["kk", "hy"]), ("duplicate", ["kk", "kk"])):
+        _write(out_dir / f"arch_gigaam_multilingual_v2_{suffix}.gguf",
+               _gigaam_v4_gguf({**GIGAAM_V4_HP, "language_codes": codes}, gigaam_v4_tokenizer_kv))
+    for suffix, hp, short_array in GIGAAM_V4_MUTANTS:
+        _write(out_dir / f"arch_gigaam_v4_bad_{suffix}.gguf",
+               _gigaam_v4_gguf(hp, gigaam_v4_tokenizer_kv, short_array))
 
     # Cohere ASR minimal fixture. Uses the Cohere tokenizer model
     # name "bpe" (vs Parakeet's "unigram"); same toy vocabulary
@@ -2268,6 +2894,10 @@ def emit_fixtures(out_dir: Path) -> None:
             cohere_tensors,
         ),
     )
+
+    # Cohere Transcribe 2.0 (cohere_v2) minimal fixture: every KV and tensor a
+    # full load binds, at toy dims (metadata_only_unit compares the two loads).
+    _write(out_dir / "arch_cohere_v2_minimal.gguf", _cohere_v2_gguf())
 
     # Qwen3-ASR minimal fixture. Byte-level BPE tokenizer ("gpt2" model
     # tag), 32-token toy vocab with the chat-template pieces the Phase

@@ -94,13 +94,14 @@ pub use arch::{load_arch_plugin, register_arch_dir};
 #[doc(inline)]
 pub use transcribe_cpp_types::{
     AllowlistLetters, Backend, BackendMask, Capabilities, CommitPolicy, DeviceType, Diarize,
-    DiarizeExtension, DiarizeInfo, DiarizeOptions, DiarizeSessionOptions, ErrorKind, ErrorReport,
-    ExtSlot, Feature, Itn, KvType, LangIdCandidate, LangIdInfo, LangIdOptions, LangIdResult,
-    LangIdSessionOptions, MoonshineStreamingOptions, ParakeetBufferedStreamOptions,
-    ParakeetStreamOptions, Pnc, R2T2StreamOptions, Role, Roles, RunExtension, RunOptions, Segment,
-    SessionLimits, SessionOptions, SortformerDiarizeOptions, SortformerPreset, SpeakerSegment,
-    StreamExtension, StreamOptions, StreamState, StreamText, StreamUpdate, Task, TimestampKind,
-    Timings, Token, Transcript, TurnInfo, TurnOptions, TurnResult, TurnSessionOptions, VadInfo,
+    DiarizeExtension, DiarizeInfo, DiarizeOptions, DiarizeSessionOptions, DiarizeUpdate, ErrorKind,
+    ErrorReport, ExtSlot, Feature, Itn, KvType, LangIdCandidate, LangIdInfo, LangIdOptions,
+    LangIdResult, LangIdSessionOptions, MoonshineStreamingOptions, Nemotron3DiarDiarizeOptions,
+    Nemotron3DiarPreset, ParakeetBufferedStreamOptions, ParakeetStreamOptions, Pnc,
+    R2T2StreamOptions, Role, Roles, RunExtension, RunOptions, Segment, SessionLimits,
+    SessionOptions, SortformerDiarizeOptions, SortformerPreset, SpeakerSegment, StreamExtension,
+    StreamOptions, StreamState, StreamText, StreamUpdate, Task, TimestampKind, Timings, Token,
+    Transcript, TranscriptStyle, TurnInfo, TurnOptions, TurnResult, TurnSessionOptions, VadInfo,
     VadOptions, VadResult, VadSegment, VadSessionOptions, VoxtralRealtimeStreamOptions,
     WhisperRunOptions, Word,
 };
@@ -113,7 +114,7 @@ pub use cancel::CancelToken;
 pub use denoise::{
     DenoiseParams, Denoiser, DENOISE_FRAME_SAMPLES, DENOISE_MAX_GRACE_MS, DENOISE_SAMPLE_RATE,
 };
-pub use diarize::DiarizeSession;
+pub use diarize::{DiarizeSession, DiarizeStream};
 pub use earshot::{
     score_frames, VadGate, VadGateParams, VadGateTail, VadGateUpdate, VoiceActivityDetector,
     EARSHOT_FRAME_SAMPLES,

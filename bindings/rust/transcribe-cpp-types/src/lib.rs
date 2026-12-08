@@ -33,11 +33,12 @@ mod types;
 mod vad;
 
 pub use backend::{BackendMask, DeviceType};
-pub use diarize::{DiarizeInfo, DiarizeOptions, DiarizeSessionOptions};
+pub use diarize::{DiarizeInfo, DiarizeOptions, DiarizeSessionOptions, DiarizeUpdate};
 pub use error::{ErrorKind, ErrorReport};
 pub use family::{
-    DiarizeExtension, MoonshineStreamingOptions, ParakeetBufferedStreamOptions,
-    ParakeetStreamOptions, R2T2StreamOptions, RunExtension, SortformerDiarizeOptions,
+    DiarizeExtension, MoonshineStreamingOptions, Nemotron3DiarDiarizeOptions, Nemotron3DiarPreset,
+    ParakeetBufferedStreamOptions, ParakeetStreamOptions, R2T2StreamOptions, RunExtension,
+    SortformerDiarizeOptions,
     SortformerPreset, StreamExtension, VoxtralRealtimeStreamOptions, WhisperRunOptions,
 };
 pub use langid::{LangIdCandidate, LangIdInfo, LangIdOptions, LangIdResult, LangIdSessionOptions};
@@ -48,6 +49,6 @@ pub use streaming::{StreamOptions, StreamText, StreamUpdate};
 pub use turn::{TurnInfo, TurnOptions, TurnResult, TurnSessionOptions};
 pub use types::{
     AllowlistLetters, Backend, CommitPolicy, Diarize, ExtSlot, Feature, Itn, KvType, Pnc, Role,
-    Roles, StreamState, Task, TimestampKind,
+    Roles, StreamState, Task, TimestampKind, TranscriptStyle,
 };
 pub use vad::{VadInfo, VadOptions, VadResult, VadSegment, VadSessionOptions};

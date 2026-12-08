@@ -23,7 +23,7 @@ final class NoModelTests: XCTestCase {
         // A real layout is non-zero; a garbage/empty one would be 0.
         for s in [AbiStruct.runParams, .capabilities, .segment, .sessionLimits, .langIdResult, .langIdCandidate,
                   .vadInfo, .vadSessionParams, .vadParams, .vadResult, .vadSegment,
-                  .turnInfo, .turnSessionParams, .turnParams, .turnResult] {
+                  .turnInfo, .turnSessionParams, .turnParams, .turnResult, .diarizeResult] {
             XCTAssertGreaterThan(Transcribe.abiStructSize(s), 0, "\(s)")
         }
     }
@@ -166,6 +166,22 @@ final class NoModelTests: XCTestCase {
         guard case .off = translate.pnc else { return XCTFail("Pnc.off") }
         guard case .on = translate.itn else { return XCTFail("Itn.on") }
         guard case .on = translate.diarize else { return XCTFail("Diarize.on") }
+    }
+
+    func testTranscriptStyleMaterializes() {
+        XCTAssertEqual(TranscriptStyle.default.cValue.rawValue, 0)
+        XCTAssertEqual(TranscriptStyle.verbatim.cValue.rawValue, 1)
+        XCTAssertEqual(TranscriptStyle.clean.cValue.rawValue, 2)
+        XCTAssertEqual(Feature.transcriptStyle.cValue.rawValue, 11)
+        guard case .default = RunOptions().transcriptStyle else {
+            return XCTFail("RunOptions().transcriptStyle is not .default")
+        }
+        RunOptions().withCParams { p in
+            XCTAssertEqual(p.pointee.transcript_style, TRANSCRIBE_TRANSCRIPT_STYLE_DEFAULT)
+        }
+        RunOptions(diarize: .on, transcriptStyle: .clean, language: "en").withCParams { p in
+            XCTAssertEqual(p.pointee.transcript_style, TRANSCRIBE_TRANSCRIPT_STYLE_CLEAN)
+        }
     }
 
     func testJunkFileIsModelLoadError() throws {

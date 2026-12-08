@@ -36,12 +36,16 @@ println!("{}", result.text);
 # Ok::<(), transcribe_cpp::Error>(())
 ```
 
-### Punctuation, capitalization, and text normalization
+### Punctuation, capitalization, text normalization, and transcript style
 
 `RunOptions::pnc` and `RunOptions::itn` default to preserving each model
 family's shipped behavior. Probe `model.supports(Feature::Pnc)` or
-`Feature::Itn` before selecting `Pnc::Off`/`On` or `Itn::Off`/`On`. The same
-`RunOptions` is used by single runs, batches, streams, and `transcribe()`.
+`Feature::Itn` before selecting `Pnc::Off`/`On` or `Itn::Off`/`On`.
+`RunOptions::transcript_style` selects `TranscriptStyle::Verbatim` (keep
+fillers and repetitions) or `Clean` (remove them) where
+`model.supports(Feature::TranscriptStyle)`; elsewhere a non-default value logs
+a warning and the model's default output is returned. The same `RunOptions` is
+used by single runs, batches, streams, and `transcribe()`.
 
 ```rust
 use transcribe_cpp::{Itn, Pnc, RunOptions};
@@ -92,6 +96,13 @@ for turn in diarize.run(&pcm, &DiarizeOptions::default())? {
 }
 # Ok::<(), transcribe_cpp::Error>(())
 ```
+
+When `diarize_info()?.supports_streaming`, `DiarizeSession::stream` takes live
+audio in pieces of any size: each `feed` returns every turn so far and
+`processed_ms` (a turn ending there is still in progress), and `flush` closes
+the open turns with the same result as `run` (`docs/diarize.md`; example
+`diarize-stream`). Pass the low-latency preset for live use; the default is
+the model's offline operating point.
 
 ### Language ID
 

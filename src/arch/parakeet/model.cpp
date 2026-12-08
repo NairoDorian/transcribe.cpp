@@ -184,6 +184,44 @@ int32_t resolve_prompt_id(const ParakeetHParams & hp, const char * language_hint
     return -1;
 }
 
+// The language hints a prompt-conditioned variant accepts beyond its
+// advertised caps.languages: every prompt-dictionary key that selects the
+// same prompt slot as an advertised language ("en-US" and "English" for
+// "en") plus the dictionary's auto slot ("auto", the same slot a null
+// hint selects). Keys on other slots stay rejected even though NeMo would
+// take them: the checkpoint inherits the dictionary of a wider-coverage
+// sibling, and slots outside the advertised set may be untrained (on
+// nemotron-labs-unified-asr-0.6b "es-ES" is slot 2, an untrained column,
+// while "es" is the trained slot 3).
+std::vector<std::string> prompt_language_aliases(const ParakeetHParams & hp, const transcribe_capabilities & caps) {
+    std::vector<std::string> aliases;
+    if (!hp.has_prompt) {
+        return aliases;
+    }
+    std::set<int32_t>     slots;
+    std::set<std::string> advertised;
+    for (int i = 0; i < caps.n_languages && caps.languages != nullptr; ++i) {
+        if (caps.languages[i] == nullptr) {
+            continue;
+        }
+        advertised.insert(caps.languages[i]);
+        const int32_t pid = resolve_prompt_id(hp, caps.languages[i]);
+        if (pid >= 0) {
+            slots.insert(pid);
+        }
+    }
+    if (hp.prompt_auto_id >= 0) {
+        slots.insert(hp.prompt_auto_id);
+    }
+    for (size_t i = 0; i < hp.prompt_dictionary_locales.size(); ++i) {
+        const std::string & key = hp.prompt_dictionary_locales[i];
+        if (slots.count(hp.prompt_dictionary_indices[i]) != 0 && advertised.count(key) == 0) {
+            aliases.push_back(key);
+        }
+    }
+    return aliases;
+}
+
 // Fill a [num_prompts, T_enc, 1, n_batch] buffer with a one-hot at
 // column prompt_id of each utterance, replicated across T_enc (one id
 // per utterance in prompt_ids). Host-side replication keeps the in-graph
@@ -210,6 +248,66 @@ bool fill_prompt_one_hot(std::vector<float> &         out,
     }
     return true;
 }
+
+}  // namespace
+
+// Offline full-attention limit for chunked_limited_with_rc (unified) GGUFs
+// (kOfflineFullAttentionMaxSeconds, weights.h). Offline, NeMo runs these
+// checkpoints with full attention: work and memory grow with T^2, so long
+// audio runs the Regular-local [256, 256] window (kLongformAttContext,
+// NeMo's rel_pos_local_attn) instead. Up to the limit the encoder runs full
+// attention and matches NeMo's offline output on every standard eval set
+// (LibriSpeech and FLEURS clips are <= 35 s); above it the window keeps
+// memory and time linear in length, and NeMo's [256, 256] window is as
+// accurate on long audio (nemotron-labs-unified: TED-LIUM 3.46% vs 3.50%
+// full, Earnings-22 16.19% vs 17.53%). Measured encoder time, M4 Max, Q8_0,
+// Metal / CPU, full attention vs window:
+//    2 min  0.45 / 4.5 s   vs  0.39 / 2.6 s   (compute buffer 0.5 GB both)
+//    5 min  1.9  / 17 s    vs  1.0  / 6.7 s   (1.3 GB both)
+//   10 min  6.6  / 50 s    vs  2.0  / 14 s    (2.6 GB both)
+//   20 min  27   / 233 s   vs  4.0  / 30 s    (7.8 GB vs 5.1 GB)
+// Flash attention keeps C++ memory near-linear either way, so the limit is
+// set by time: 2 min keeps exact NeMo parity for dictation-length input at
+// under 2x the windowed CPU cost.
+double parse_full_attention_max_seconds(const char * value) {
+    if (value == nullptr || value[0] == '\0') {
+        return kOfflineFullAttentionMaxSeconds;
+    }
+    char *       end = nullptr;
+    const double s   = std::strtod(value, &end);
+    if (end != value && *end == '\0' && std::isfinite(s) && s >= 0.0) {
+        return s;
+    }
+    log_msg(TRANSCRIBE_LOG_LEVEL_WARN,
+            "parakeet: ignoring TRANSCRIBE_PARAKEET_FULL_ATTENTION_MAX_S=\"%s\" (want seconds >= 0); using %.0f s",
+            value, kOfflineFullAttentionMaxSeconds);
+    return kOfflineFullAttentionMaxSeconds;
+}
+
+double offline_full_attention_max_seconds() {
+    return parse_full_attention_max_seconds(transcribe::env::str("TRANSCRIBE_PARAKEET_FULL_ATTENTION_MAX_S"));
+}
+
+bool offline_runs_windowed(const ParakeetModel * pm, int64_t n_samples, double max_seconds) {
+    if (!pm->hparams_longform.has_value()) {
+        return false;
+    }
+    // Up to kLongformAttContext encoder frames the [256, 256] band covers
+    // every (q, k) pair and the encoder builds the full-attention graph
+    // anyway, so a limit below that span (the override at 0) leaves those
+    // clips on the model's own hparams and in the batched path.
+    const double samples_per_frame =
+        static_cast<double>(pm->hparams.enc_subsampling_factor) * static_cast<double>(pm->hparams.fe_hop_length);
+    const double band_samples  = static_cast<double>(kLongformAttContext) * samples_per_frame;
+    const double limit_samples = max_seconds * static_cast<double>(pm->hparams.fe_sample_rate);
+    return static_cast<double>(n_samples) > std::max(limit_samples, band_samples);
+}
+
+const ParakeetHParams & offline_hparams(const ParakeetModel * pm, int64_t n_samples, double max_seconds) {
+    return offline_runs_windowed(pm, n_samples, max_seconds) ? *pm->hparams_longform : pm->hparams;
+}
+
+namespace {
 
 // Fuse inference-time BatchNorm into scale + bias tensors:
 //   BN eval: y = (x - mean) / sqrt(var + eps) * weight + bias
@@ -407,17 +505,18 @@ void reset_streaming_decoder_state(ParakeetSession * pc, const ParakeetModel * p
 namespace {
 
 // Forward declarations for the Arch trait below.
-extern transcribe_status load(Loader &, const transcribe_model_load_params *, transcribe_model **);
+extern transcribe_status load_header(Loader &, const transcribe_model_load_params *, transcribe_model **);
+extern transcribe_status load_weights(Loader &, const transcribe_model_load_params *, transcribe_model *);
 extern transcribe_status init_context(transcribe_model *, const transcribe_session_params *, transcribe_session **);
 extern transcribe_status run(transcribe_session *, const float *, int, const transcribe_run_params *);
 
 static bool is_lang_tag_piece(const std::string & p);
 
-transcribe_status load(Loader & loader, const transcribe_model_load_params * params, transcribe_model ** out_model) {
+transcribe_status load_header(Loader &                             loader,
+                              const transcribe_model_load_params * params,
+                              transcribe_model **                  out_model) {
     // The dispatcher has verified out_model is non-null and cleared it,
     // and the loader has a valid gguf_context.
-
-    const int64_t t_load_start = ggml_time_us();
 
     auto m       = std::make_unique<ParakeetModel>();
     m->arch      = &arch;
@@ -471,27 +570,8 @@ transcribe_status load(Loader & loader, const transcribe_model_load_params * par
         return st;
     }
 
-    // Prompt-conditioned variants (nemotron-3.5): the prompt dictionary is
-    // the runtime accept-set for language hints (resolve_prompt_id does an
-    // exact-string lookup in it), and it supersets general.languages — it
-    // carries short aliases ("fr", "en") next to the BCP-47 locales
-    // ("fr-FR"). Advertising only general.languages makes the library-level
-    // language gate (and capability-driven hosts) reject or drop hints the
-    // model would happily take, silently degrading them to auto-detect.
-    // Overwrite caps.languages with the dictionary's locales, minus the
-    // "auto" slot (an empty hint already means auto).
-    if (m->hparams.has_prompt && !m->hparams.prompt_dictionary_locales.empty()) {
-        std::vector<std::string> dict_langs;
-        dict_langs.reserve(m->hparams.prompt_dictionary_locales.size());
-        for (const std::string & loc : m->hparams.prompt_dictionary_locales) {
-            if (loc != "auto") {
-                dict_langs.push_back(loc);
-            }
-        }
-        if (!dict_langs.empty()) {
-            m->set_languages(std::move(dict_langs));
-        }
-    }
+    // Prompt-conditioned variants take more spellings than they advertise.
+    m->set_language_aliases(prompt_language_aliases(m->hparams, m->caps));
     // A VAD head means transcribe_run segments long audio
     // itself (run_longform): advertise the long-form chunker.
     if (m->hparams.has_vad_head) {
@@ -516,6 +596,58 @@ transcribe_status load(Loader & loader, const transcribe_model_load_params * par
     if (buffered_streaming || cache_aware_streaming) {
         m->caps.supports_streaming = true;
     }
+
+    // Unified (chunked_limited_with_rc) GGUFs: the offline long-audio
+    // encoder config (see offline_hparams). Same weights; only the offline
+    // attention style and window change.
+    if (m->hparams.enc_att_context_style == ParakeetHParams::AttContextStyle::ChunkedLimitedWithRc &&
+        !m->hparams.kestrel_length_masking) {
+        ParakeetHParams lf       = m->hparams;
+        lf.enc_att_context_style = ParakeetHParams::AttContextStyle::Regular;
+        lf.enc_att_context_left  = kLongformAttContext;
+        lf.enc_att_context_right = kLongformAttContext;
+        lf.enc_att_context_size_choices.assign(1, std::make_pair(kLongformAttContext, kLongformAttContext));
+        m->hparams_longform = std::move(lf);
+    }
+
+    // Vocabulary terms bias the greedy transducer decoders (TDT and RNN-T);
+    // CTC heads do not take them yet.
+    transcribe::set_feature(m.get(), TRANSCRIBE_FEATURE_VOCABULARY, m->hparams.head_kind != HeadKind::CTC);
+
+    // Locale-tag tokens, for the language allowlist. Only an RNN-T head with
+    // a real tag set can honour it via tag masking (nemotron-3.5 marks every
+    // segment with one); every multilingual variant (including the tag-less
+    // TDT ones: v3, ultra, redux) also constrains the alphabet it writes in
+    // (transcribe-lang-alphabet.h). Resolved here so metadata_only loads
+    // report the exact same features as full loads.
+    for (int id = 0; id < m->tok.n_tokens(); ++id) {
+        const std::string & piece = m->tok.token(id);
+        if (is_lang_tag_piece(piece)) {
+            m->lang_tag_ids.push_back(id);
+            m->lang_tag_codes.push_back(piece.substr(1, piece.size() - 2));
+        } else if (piece == "<" || piece == "\xE2\x96\x81<") {
+            m->lang_tag_opener_ids.push_back(id);
+        }
+    }
+    if ((m->hparams.head_kind == HeadKind::RNNT && m->lang_tag_ids.size() >= 2) || m->caps.supports_language_detect ||
+        m->caps.n_languages >= 2) {
+        transcribe::set_feature(m.get(), TRANSCRIBE_FEATURE_LANGUAGE_ALLOWLIST, true);
+    }
+
+    // A multitalker bundle embeds a diarizer: DIARIZATION comes from the file.
+    {
+        const int64_t k_embedded = gguf_find_key(loader.gguf(), "stt.parakeet.diarizer.embedded");
+        if (k_embedded >= 0 && gguf_get_val_bool(loader.gguf(), k_embedded)) {
+            transcribe::set_feature(m.get(), TRANSCRIBE_FEATURE_DIARIZATION, true);
+        }
+    }
+
+    *out_model = m.release();
+    return TRANSCRIBE_OK;
+}
+
+transcribe_status load_weights(Loader & loader, const transcribe_model_load_params * params, transcribe_model * model) {
+    auto * m = static_cast<ParakeetModel *>(model);
 
     // Construct the mel front-end (precomputes Hann window + Slaney mel
     // filterbank); amortized across every run on every context.
@@ -662,33 +794,8 @@ transcribe_status load(Loader & loader, const transcribe_model_load_params * par
         return st;
     }
 
-    // Locale-tag tokens, for the language allowlist. Only an RNN-T head with
-    // a real tag set can honour it: the mask acts on the tags the decoder
-    // emits (nemotron-3.5 marks every segment with one).
-    for (int id = 0; id < m->tok.n_tokens(); ++id) {
-        const std::string & piece = m->tok.token(id);
-        if (is_lang_tag_piece(piece)) {
-            m->lang_tag_ids.push_back(id);
-            m->lang_tag_codes.push_back(piece.substr(1, piece.size() - 2));
-        } else if (piece == "<" || piece == "\xE2\x96\x81<") {
-            m->lang_tag_opener_ids.push_back(id);
-        }
-    }
-    // Nemotron constrains its locale tags; every multilingual variant
-    // (including the tag-less TDT ones: v3, ultra, redux) also constrains the
-    // alphabet it writes in (transcribe-lang-alphabet.h).
-    if ((m->host_decoder.head_kind == HostHeadKind::RNNT && m->lang_tag_ids.size() >= 2) ||
-        m->caps.supports_language_detect || m->caps.n_languages >= 2) {
-        transcribe::set_feature(m.get(), TRANSCRIBE_FEATURE_LANGUAGE_ALLOWLIST, true);
-    }
-
-    // Vocabulary terms bias the greedy transducer decoders (TDT and RNN-T);
-    // CTC heads do not take them yet.
-    transcribe::set_feature(m.get(), TRANSCRIBE_FEATURE_VOCABULARY, m->host_decoder.head_kind != HostHeadKind::CTC);
-
     // Multitalker bundle post-load: fuse the diarizer conformer's BN (needs
-    // uploaded data), build its ceil-framed mel frontend, and publish the
-    // DIARIZATION capability — for a bundle it is a property of the file.
+    // uploaded data) and build its ceil-framed mel frontend.
 #if defined(TRANSCRIBE_ENABLE_ARCH_SORTFORMER)
     if (m->diar != nullptr) {
         if (const transcribe_status st = transcribe::sortformer::fuse_embedded_diar_bn(
@@ -709,14 +816,9 @@ transcribe_status load(Loader & loader, const transcribe_model_load_params * par
             cfg.nemo_seq_len_ceil = true;  // sortformer port framing
             m->diar_mel.emplace(cfg);
         }
-        transcribe::set_feature(m.get(), TRANSCRIBE_FEATURE_DIARIZATION, true);
     }
 #endif
 
-    m->t_load_us = ggml_time_us() - t_load_start;
-
-    // The caller now owns the model and must call transcribe_model_free.
-    *out_model = m.release();
     return TRANSCRIBE_OK;
 }
 
@@ -1381,6 +1483,19 @@ transcribe_status run_one_shot_inner(ParakeetSession *             pc,
                                      int                           n_samples,
                                      const transcribe_run_params * params,
                                      const MultitalkerPass *       mt) {
+    // Unified GGUFs run long offline clips windowed (offline_hparams). The
+    // override is read once per run.
+    const double full_attention_max_s =
+        pm->hparams_longform.has_value() ? offline_full_attention_max_seconds() : kOfflineFullAttentionMaxSeconds;
+    const ParakeetHParams & hp_run = offline_hparams(pm, n_samples, full_attention_max_s);
+    if (&hp_run != &pm->hparams) {
+        log_msg(TRANSCRIBE_LOG_LEVEL_INFO,
+                "parakeet: %.1f s is past the %.0f s full-attention limit; offline encoder uses local attention "
+                "[%d, %d]",
+                static_cast<double>(n_samples) / static_cast<double>(pm->hparams.fe_sample_rate), full_attention_max_s,
+                kLongformAttContext, kLongformAttContext);
+    }
+
     // Pre-run abort check (the single observation point on this path).
     if (pc->poll_abort()) {
         return TRANSCRIBE_ERR_ABORTED;
@@ -1412,7 +1527,7 @@ transcribe_status run_one_shot_inner(ParakeetSession *             pc,
                                          shape, 2, "encoder.mel");
     }
     // Kestrel-masked checkpoints mask the padding frame in-graph instead.
-    if (!pm->hparams.kestrel_length_masking) {
+    if (!hp_run.kestrel_length_masking) {
         mel_n_frames = pm->mel->drop_nemo_padding_frame(pc->mel_buf, mel_n_frames, static_cast<size_t>(n_samples));
     }
 
@@ -1422,7 +1537,7 @@ transcribe_status run_one_shot_inner(ParakeetSession *             pc,
     // an inactive target) zero out, and original exact-zero features take
     // the log-floor mask_value. Mirrors the reference quirk exactly.
     if (mt != nullptr && !mt->use_kernel) {
-        const int    sub    = pm->hparams.enc_subsampling_factor > 0 ? pm->hparams.enc_subsampling_factor : 8;
+        const int    sub    = hp_run.enc_subsampling_factor > 0 ? hp_run.enc_subsampling_factor : 8;
         const size_t T_diar = mt->spk.size();
         for (int m = 0; m < mel_n_mels; ++m) {
             float * row = pc->mel_buf.data() + static_cast<size_t>(m) * mel_n_frames;
@@ -1481,7 +1596,7 @@ transcribe_status run_one_shot_inner(ParakeetSession *             pc,
     // the encoder length by a frame at the clip tail).
     std::vector<int32_t> mt_keep;
     if (spk_supervision && !mt->keep_enc_frames.empty()) {
-        const bool causal = (pm->hparams.enc_att_context_style == ParakeetHParams::AttContextStyle::ChunkedLimited);
+        const bool causal = (hp_run.enc_att_context_style == ParakeetHParams::AttContextStyle::ChunkedLimited);
         const int  T_pred =
             pre_encode_time_out(pre_encode_time_out(pre_encode_time_out(mel_n_frames, causal), causal), causal);
         mt_keep.reserve(mt->keep_enc_frames.size());
@@ -1492,10 +1607,10 @@ transcribe_status run_one_shot_inner(ParakeetSession *             pc,
         }
     }
     const int    mt_keep_frames = static_cast<int>(mt_keep.size());
-    const bool   kestrel_masks  = pm->hparams.kestrel_length_masking;
-    EncoderBuild eb = build_encoder_graph(pc->compute_ctx, pm->weights, pm->hparams, mel_n_frames, resolved_kv,
-                                          pm->backend.c_str(), /*buf_mask=*/nullptr, /*n_batch=*/1,
-                                          /*batch_var_len=*/kestrel_masks, spk_supervision, mt_keep_frames);
+    const bool   kestrel_masks  = hp_run.kestrel_length_masking;
+    EncoderBuild eb             = build_encoder_graph(pc->compute_ctx, pm->weights, hp_run, mel_n_frames, resolved_kv,
+                                                      pm->backend.c_str(), /*buf_mask=*/nullptr, /*n_batch=*/1,
+                                                      /*batch_var_len=*/kestrel_masks, spk_supervision, mt_keep_frames);
     if (eb.mel_in == nullptr || eb.out == nullptr || eb.graph == nullptr) {
         return TRANSCRIBE_ERR_GGUF;  // build_encoder_graph logged
     }
@@ -1542,7 +1657,7 @@ transcribe_status run_one_shot_inner(ParakeetSession *             pc,
     int T_valid = -1;
     if (kestrel_masks) {
         std::vector<int> real_tenc;
-        fill_length_masks(eb, { pre_encode_stage_lengths(pm->hparams, n_samples, mel_n_frames) }, { mel_n_frames },
+        fill_length_masks(eb, { pre_encode_stage_lengths(hp_run, n_samples, mel_n_frames) }, { mel_n_frames },
                           static_cast<int>(eb.out->ne[1]), real_tenc);
         T_valid = real_tenc[0];
     }
@@ -1595,7 +1710,7 @@ transcribe_status run_one_shot_inner(ParakeetSession *             pc,
         const int     P         = static_cast<int>(eb.prompt_one_hot_in->ne[0]);
         const int     T_oh      = static_cast<int>(eb.prompt_one_hot_in->ne[1]);
         const char *  lang_hint = (params != nullptr) ? params->language : nullptr;
-        const int32_t pid       = resolve_prompt_id(pm->hparams, lang_hint);
+        const int32_t pid       = resolve_prompt_id(hp_run, lang_hint);
         if (pid < 0) {
             log_msg(TRANSCRIBE_LOG_LEVEL_ERROR,
                     "parakeet run: language %s%s%s not in prompt "
@@ -1626,17 +1741,17 @@ transcribe_status run_one_shot_inner(ParakeetSession *             pc,
     //   pe[i, 2k]    = sin(positions[i] * div_term[k])
     //   pe[i, 2k+1]  = cos(positions[i] * div_term[k])
     if (eb.pos_emb_in != nullptr) {
-        const int d_model = pm->hparams.enc_d_model;
+        const int d_model = hp_run.enc_d_model;
         const int pos_len = static_cast<int>(eb.pos_emb_in->ne[1]);
 
         // Position of relative offset 0 in the buffer: (pos_len-1)/2 for
         // full/dense ChunkedLimited; W_left for dense Regular local
         // attention; window_left + chunk - 1 for the bounded-window graph.
-        const bool is_chunked = (pm->hparams.enc_att_context_style == ParakeetHParams::AttContextStyle::ChunkedLimited);
+        const bool is_chunked  = (hp_run.enc_att_context_style == ParakeetHParams::AttContextStyle::ChunkedLimited);
         const bool is_local_pe = !eb.full_attention_shortcut && (!is_chunked) &&
-                                 (pm->hparams.enc_att_context_left >= 0 && pm->hparams.enc_att_context_right >= 0);
+                                 (hp_run.enc_att_context_left >= 0 && hp_run.enc_att_context_right >= 0);
         const int  zero_index  = eb.window_chunk > 0 ? eb.window_left + eb.window_chunk - 1 :
-                                 is_local_pe         ? pm->hparams.enc_att_context_left :
+                                 is_local_pe         ? hp_run.enc_att_context_left :
                                                        (pos_len - 1) / 2;
 
         pc->pos_buf.assign(static_cast<size_t>(pos_len) * d_model, 0.0f);
@@ -1670,8 +1785,8 @@ transcribe_status run_one_shot_inner(ParakeetSession *             pc,
     // take the compact [W, C, 1, N] layout for the same chunk band, or the
     // Regular-local |q-k| band.
     if (eb.chunked_mask_in != nullptr) {
-        const int chunk_size  = pm->hparams.enc_att_context_right + 1;
-        const int left_chunks = (chunk_size > 0) ? (pm->hparams.enc_att_context_left / chunk_size) : 0;
+        const int chunk_size  = hp_run.enc_att_context_right + 1;
+        const int left_chunks = (chunk_size > 0) ? (hp_run.enc_att_context_left / chunk_size) : 0;
 
         const int          T_enc    = static_cast<int>(eb.out->ne[1]);
         const int          T_k      = static_cast<int>(eb.chunked_mask_in->ne[0]);
@@ -1679,11 +1794,11 @@ transcribe_status run_one_shot_inner(ParakeetSession *             pc,
         const int          N        = static_cast<int>(eb.chunked_mask_in->ne[3]);
         const bool         windowed = eb.window_chunk > 0;
         std::vector<float> mask_buf(static_cast<size_t>(T_k) * T_q * N, -std::numeric_limits<float>::infinity());
-        if (windowed && pm->hparams.enc_att_context_style == ParakeetHParams::AttContextStyle::ChunkedLimited) {
+        if (windowed && hp_run.enc_att_context_style == ParakeetHParams::AttContextStyle::ChunkedLimited) {
             compute_chunked_limited_window_mask(mask_buf.data(), T_enc, T_enc, chunk_size, left_chunks);
         } else if (windowed) {
-            compute_local_window_mask(mask_buf.data(), T_enc, T_enc, eb.window_chunk, pm->hparams.enc_att_context_left,
-                                      pm->hparams.enc_att_context_right);
+            compute_local_window_mask(mask_buf.data(), T_enc, T_enc, eb.window_chunk, hp_run.enc_att_context_left,
+                                      hp_run.enc_att_context_right);
         } else {
             // Dense reference layout [T_k,T_q,1,1].
             for (int q = 0; q < T_enc; ++q) {
@@ -1799,7 +1914,7 @@ transcribe_status run_one_shot_inner(ParakeetSession *             pc,
                                              static_cast<long long>(T_valid) * static_cast<long long>(d_enc), shape, 2,
                                              "encoder.final");
         }
-        const char * enc_dump_name = pm->hparams.has_prompt ? "dec.enc_out_prompted" : nullptr;
+        const char * enc_dump_name = hp_run.has_prompt ? "dec.enc_out_prompted" : nullptr;
         cleanup_gpu();
         return decode_and_populate(pc, pm, params, pc->enc_host.data(), T_valid, d_enc, /*utt_index=*/-1,
                                    enc_dump_name);
@@ -1808,7 +1923,7 @@ transcribe_status run_one_shot_inner(ParakeetSession *             pc,
     // Prompt-conditioned models: eb.out is the post-prompt tensor
     // ("dec.enc_out_prompted"); also read back the pre-prompt final_out
     // as "dec.enc_out" so both reference dump names match.
-    if (pm->hparams.has_prompt && eb.dumps.final_out != nullptr && transcribe::debug::enabled()) {
+    if (hp_run.has_prompt && eb.dumps.final_out != nullptr && transcribe::debug::enabled()) {
         std::vector<float> unprompted(pc->enc_host.size());
         ggml_backend_tensor_get(eb.dumps.final_out, unprompted.data(), 0, unprompted.size() * sizeof(float));
         const long long shape[2] = { T_enc, d_enc };
@@ -1817,9 +1932,8 @@ transcribe_status run_one_shot_inner(ParakeetSession *             pc,
                                          "decoder.enc_out");
     }
 
-    const char * enc_dump_name = pm->hparams.has_prompt ? "dec.enc_out_prompted" : nullptr;
+    const char * enc_dump_name = hp_run.has_prompt ? "dec.enc_out_prompted" : nullptr;
     cleanup_gpu();
-
     return decode_and_populate(pc, pm, params, pc->enc_host.data(), T_enc, d_enc, /*utt_index=*/-1, enc_dump_name);
 }
 
@@ -2449,10 +2563,17 @@ transcribe_status run_batch(transcribe_session *          session,
 #endif
 
     // Any long-form clip sends the batch through transcribe_run's per-utterance
-    // paths, so batched and serial results match.
+    // paths, so batched and serial results match. That includes a unified
+    // GGUF's clip past the full-attention limit: its windowed encoder config
+    // differs from the batch graph's.
+    const double full_attention_max_s =
+        pm->hparams_longform.has_value() ? offline_full_attention_max_seconds() : kOfflineFullAttentionMaxSeconds;
     bool any_longform = false;
     for (int i = 0; i < n; ++i) {
-        any_longform = any_longform || (pcm[i] != nullptr && n_samples[i] > 0 && needs_longform(pm, n_samples[i]));
+        any_longform =
+            any_longform ||
+            (pcm[i] != nullptr && n_samples[i] > 0 &&
+             (needs_longform(pm, n_samples[i]) || offline_runs_windowed(pm, n_samples[i], full_attention_max_s)));
     }
     if (any_longform) {
         for (int i = 0; i < n; ++i) {
@@ -3497,6 +3618,36 @@ transcribe_status emit_buffered_chunk(ParakeetSession * pc,
         ggml_backend_tensor_set(eb.chunked_mask_in, mask_buf.data(), 0, mask_buf.size() * sizeof(float));
     }
 
+    // Prompt one-hot upload (multilingual unified variants only). The
+    // graph is rebuilt per chunk, so the prompt is re-uploaded every chunk
+    // across the whole [left | chunk | right] window; NeMo's buffered loop
+    // applies the prompt to the full window's encoder output the same way
+    // (EncDecRNNTBPEModelWithPrompt.forward with language_prompt_indices)
+    // before slicing off the left frames. The language hint lives in
+    // pc->stream_run_params, as on the cache-aware path.
+    if (eb.prompt_one_hot_in != nullptr) {
+        const int     P         = static_cast<int>(eb.prompt_one_hot_in->ne[0]);
+        const int     T_oh      = static_cast<int>(eb.prompt_one_hot_in->ne[1]);
+        const char *  lang_hint = pc->stream_run_params.language;
+        const int32_t pid       = resolve_prompt_id(pm->hparams, lang_hint);
+        if (pid < 0) {
+            log_msg(TRANSCRIBE_LOG_LEVEL_ERROR,
+                    "parakeet buffered: language %s%s%s not in prompt "
+                    "dictionary",
+                    lang_hint ? "\"" : "", lang_hint ? lang_hint : "<null>", lang_hint ? "\"" : "");
+            return TRANSCRIBE_ERR_UNSUPPORTED_LANGUAGE;
+        }
+        std::vector<float> one_hot_buf;
+        if (!fill_prompt_one_hot(one_hot_buf, P, T_oh, /*n_batch=*/1, { pid })) {
+            log_msg(TRANSCRIBE_LOG_LEVEL_ERROR,
+                    "parakeet buffered: prompt_id %d out of range "
+                    "[0, %d)",
+                    pid, P);
+            return TRANSCRIBE_ERR_GGUF;
+        }
+        ggml_backend_tensor_set(eb.prompt_one_hot_in, one_hot_buf.data(), 0, one_hot_buf.size() * sizeof(float));
+    }
+
     // ----- Threading -----
     transcribe::configure_sched_n_threads(pc->sched, pc->n_threads);
 
@@ -3562,7 +3713,15 @@ transcribe_status emit_buffered_chunk(ParakeetSession * pc,
     pc->enc_host.resize(static_cast<size_t>(d_enc) * static_cast<size_t>(T_enc_full));
     ggml_backend_tensor_get(eb.out, pc->enc_host.data(), 0, pc->enc_host.size() * sizeof(float));
 
-    transcribe::debug::dump_tensor("enc.final", eb.out, "encoder.final");
+    // Prompt-conditioned models: eb.out is the post-prompt tensor; dump the
+    // pre-prompt encoder output under "enc.final" (matching the offline path)
+    // and the prompted one under "enc.prompted".
+    if (eb.dumps.prompted_out != nullptr && eb.dumps.final_out != nullptr) {
+        transcribe::debug::dump_tensor("enc.final", eb.dumps.final_out, "encoder.final");
+        transcribe::debug::dump_tensor("enc.prompted", eb.out, "encoder.prompted");
+    } else {
+        transcribe::debug::dump_tensor("enc.final", eb.out, "encoder.final");
+    }
 
     // Subsample session into encoder frames — mirrors NeMo's
     // buffer.context_size.subsample(factor=encoder_frame2audio_samples).
@@ -3628,12 +3787,14 @@ transcribe_status emit_buffered_chunk(ParakeetSession * pc,
 
 // Pure validation of the buffered-stream extension: resolves (L, C, R)
 // to encoder frames. Does NOT touch pc->buf_*; out pointers written only
-// on TRANSCRIBE_OK.
+// on TRANSCRIBE_OK. log_off_menu: stream_begin logs an off-menu tuple once
+// (stream_validate resolves the same tuple silently first).
 transcribe_status resolve_buffered_stream_geom(const ParakeetModel *            pm,
                                                const transcribe_stream_params * stream_params,
                                                int *                            out_L_frames,
                                                int *                            out_C_frames,
-                                               int *                            out_R_frames) {
+                                               int *                            out_R_frames,
+                                               bool                             log_off_menu = false) {
     const int frame_ms = (pm->hparams.enc_subsampling_factor * pm->hparams.fe_hop_length * 1000) /
                          std::max(pm->hparams.fe_sample_rate, 1);
 
@@ -3691,6 +3852,37 @@ transcribe_status resolve_buffered_stream_geom(const ParakeetModel *            
         return TRANSCRIBE_ERR_INVALID_ARG;
     }
 
+    // Any (L >= 0, C >= 1, R >= 0) frame tuple is accepted: NeMo's buffered
+    // loop takes arbitrary contexts and the publisher recommends tuples off
+    // the training menu (nemotron-labs-unified-asr-0.6b's 0.56 s row is
+    // L/C/R = 70/2/5 with R=5 untrained). The menu only picks the defaults;
+    // an off-menu tuple is logged, not rejected.
+    if (C_frames < 1) {
+        log_msg(TRANSCRIBE_LOG_LEVEL_ERROR,
+                "parakeet buffered: requested chunk = %d encoder frames (%d ms); the chunk must be at least "
+                "one %d ms encoder frame",
+                C_frames, C_frames * safe_frame_ms, safe_frame_ms);
+        return TRANSCRIBE_ERR_INVALID_ARG;
+    }
+
+    // Every chunk re-encodes the whole [left | chunk | right] window with
+    // full attention, so one window is capped at the offline full-attention
+    // limit (kOfflineFullAttentionMaxSeconds). int64 throughout: the
+    // relaxed tuple takes caller-sized fields.
+    const int64_t samples_per_frame =
+        static_cast<int64_t>(pm->hparams.enc_subsampling_factor) * static_cast<int64_t>(pm->hparams.fe_hop_length);
+    const int64_t window_frames =
+        static_cast<int64_t>(L_frames) + static_cast<int64_t>(C_frames) + static_cast<int64_t>(R_frames);
+    const int64_t window_cap_samples =
+        static_cast<int64_t>(kOfflineFullAttentionMaxSeconds * static_cast<double>(pm->hparams.fe_sample_rate));
+    if (samples_per_frame <= 0 || window_frames > window_cap_samples / samples_per_frame) {
+        log_msg(TRANSCRIBE_LOG_LEVEL_ERROR,
+                "parakeet buffered: requested (L, C, R) = (%d, %d, %d) encoder frames spans more than the %.0f s "
+                "buffered-window limit (left + chunk + right)",
+                L_frames, C_frames, R_frames, kOfflineFullAttentionMaxSeconds);
+        return TRANSCRIBE_ERR_INVALID_ARG;
+    }
+
     auto contains = [](const std::vector<int32_t> & v, int x) -> bool {
         for (auto y : v) {
             if (y == x) {
@@ -3699,29 +3891,25 @@ transcribe_status resolve_buffered_stream_geom(const ParakeetModel *            
         }
         return false;
     };
-    if (!contains(pm->hparams.enc_att_chunk_left_choices, L_frames) ||
-        !contains(pm->hparams.enc_att_chunk_chunk_choices, C_frames) ||
-        !contains(pm->hparams.enc_att_chunk_right_choices, R_frames)) {
-        std::string allowed = "L=";
+    if (log_off_menu && (!contains(pm->hparams.enc_att_chunk_left_choices, L_frames) ||
+                         !contains(pm->hparams.enc_att_chunk_chunk_choices, C_frames) ||
+                         !contains(pm->hparams.enc_att_chunk_right_choices, R_frames))) {
+        std::string menu = "L=";
         for (auto v : pm->hparams.enc_att_chunk_left_choices) {
-            allowed += std::to_string(v) + ",";
+            menu += std::to_string(v) + ",";
         }
-        allowed += " C=";
+        menu += " C=";
         for (auto v : pm->hparams.enc_att_chunk_chunk_choices) {
-            allowed += std::to_string(v) + ",";
+            menu += std::to_string(v) + ",";
         }
-        allowed += " R=";
+        menu += " R=";
         for (auto v : pm->hparams.enc_att_chunk_right_choices) {
-            allowed += std::to_string(v) + ",";
+            menu += std::to_string(v) + ",";
         }
-        log_msg(TRANSCRIBE_LOG_LEVEL_ERROR,
-                "parakeet buffered: requested (L, C, R) = (%d, %d, %d) "
-                "encoder frames not in model menu. Allowed %s",
-                L_frames, C_frames, R_frames, allowed.c_str());
-        return TRANSCRIBE_ERR_INVALID_ARG;
-    }
-    if (C_frames < 1) {
-        return TRANSCRIBE_ERR_INVALID_ARG;
+        log_msg(TRANSCRIBE_LOG_LEVEL_INFO,
+                "parakeet buffered: (L, C, R) = (%d, %d, %d) encoder frames is outside the training menu (%s); "
+                "running it as requested",
+                L_frames, C_frames, R_frames, menu.c_str());
     }
 
     *out_L_frames = L_frames;
@@ -3805,6 +3993,19 @@ transcribe_status stream_validate(const transcribe_session *       session,
         }
     }
 
+    // Prompt-conditioned models resolve the language on every chunk; reject
+    // a hint outside the prompt dictionary at begin rather than at the first
+    // feed. The generic gate (accepts_language) already refuses these; this
+    // is defense in depth for callers that reach the hook directly.
+    if (pm->hparams.has_prompt) {
+        const char * lang_hint = (run_params != nullptr) ? run_params->language : nullptr;
+        if (resolve_prompt_id(pm->hparams, lang_hint) < 0) {
+            log_msg(TRANSCRIBE_LOG_LEVEL_ERROR, "parakeet stream: language %s%s%s not in prompt dictionary",
+                    lang_hint ? "\"" : "", lang_hint ? lang_hint : "<null>", lang_hint ? "\"" : "");
+            return TRANSCRIBE_ERR_UNSUPPORTED_LANGUAGE;
+        }
+    }
+
     const bool is_chunked_limited =
         (pm->hparams.enc_att_context_style == ParakeetHParams::AttContextStyle::ChunkedLimited);
     const bool is_chunked_with_rc =
@@ -3873,21 +4074,22 @@ transcribe_status stream_begin(transcribe_session *             session,
         // produces the parsed values we configure state from).
         int L_frames = 0, C_frames = 0, R_frames = 0;
         if (const transcribe_status st =
-                resolve_buffered_stream_geom(pm, stream_params, &L_frames, &C_frames, &R_frames);
+                resolve_buffered_stream_geom(pm, stream_params, &L_frames, &C_frames, &R_frames,
+                                             /*log_off_menu=*/true);
             st != TRANSCRIBE_OK) {
             return st;
         }
 
-        const int subsampling_factor = pm->hparams.enc_subsampling_factor;
-        const int hop                = pm->hparams.fe_hop_length;
-        const int samples_per_frame  = subsampling_factor * hop;
+        const int     subsampling_factor = pm->hparams.enc_subsampling_factor;
+        const int     hop                = pm->hparams.fe_hop_length;
+        const int64_t samples_per_frame  = static_cast<int64_t>(subsampling_factor) * static_cast<int64_t>(hop);
 
         pc->buf_left_frames     = L_frames;
         pc->buf_chunk_frames    = C_frames;
         pc->buf_right_frames    = R_frames;
-        pc->buf_samples_left    = L_frames * samples_per_frame;
-        pc->buf_samples_chunk   = C_frames * samples_per_frame;
-        pc->buf_samples_right   = R_frames * samples_per_frame;
+        pc->buf_samples_left    = static_cast<int64_t>(L_frames) * samples_per_frame;
+        pc->buf_samples_chunk   = static_cast<int64_t>(C_frames) * samples_per_frame;
+        pc->buf_samples_right   = static_cast<int64_t>(R_frames) * samples_per_frame;
         pc->buf_next_audio_read = 0;
         pc->buf_ctx_left        = 0;
         pc->buf_ctx_chunk       = 0;
@@ -4424,7 +4626,8 @@ bool accepts_ext_kind(const transcribe_model * model, transcribe_ext_slot slot, 
 // is internal-linkage in C++ otherwise).
 extern const Arch arch = {
     /* .name             = */ "parakeet",
-    /* .load             = */ load,
+    /* .load_header      = */ load_header,
+    /* .load_weights     = */ load_weights,
     /* .init_context     = */ init_context,
     /* .run              = */ run,
     /* .run_batch        = */ run_batch,

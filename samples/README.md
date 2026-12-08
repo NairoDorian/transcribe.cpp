@@ -30,6 +30,7 @@ and is recorded here so each clip can be traced back.
 | `ko-long.wav` | 25.80 s | `ko_kr` | 15152963524414515048 |
 | `ru-short.wav` | 10.98 s | `ru_ru` | 2668014690611039917 |
 | `ru-long.wav` | 33.84 s | `ru_ru` | 10388523902227354213 |
+| `ru-long-padded.wav` | 33.91 s | `ru_ru` | derived from `ru-long.wav` (10388523902227354213) + 1120 silent samples |
 | `uk-short.wav` | 10.98 s | `uk_ua` | 7177130321767122387 |
 | `uk-long.wav` | 28.92 s | `uk_ua` | 12340201221281017924 |
 | `vi-short.wav` | 10.98 s | `vi_vn` | 9897090359729012443 |
@@ -117,3 +118,10 @@ resolve, not as a statement that the files are unencumbered.
 The bare `ja.wav`, `ko.wav`, `zh.wav`, `yue.wav` and `ru.wav` clips are
 referenced by family-doc smoke tests and by gigaam's profile override; they stay
 where they are. The `-short` / `-long` pairs above are the bench fixtures.
+
+## Generated diarization fixtures
+
+| file | duration | generator | sources |
+| --- | ---: | --- | --- |
+| `nemotron3-diar-8spk-mix.wav` | 92.0 s | `scripts/gen_nemotron3_diar_oracle_audio.py` (deterministic; RTTM in `tests/golden/nemotron3_diar/`) | `jfk.wav`, `product-names.wav` (provenance unrecorded, see above) and the FLEURS clips `zh-long`, `ru-long`, `ja-long`, `ko-long`, `vi-long`, `ar-long` (CC-BY-4.0, ids in the table above), each trimmed of leading/trailing silence and laid on an authored 8-speaker timeline |
+| `nemotron3-diar-8spk-mix-trunc.wav` | 91.337 s | `scripts/gen_nemotron3_diar_oracle_audio.py` (first 1,461,392 samples of the mix above) | same as `nemotron3-diar-8spk-mix.wav`; a non-hop-aligned length (9133 mel frames) that exercises floor(n/160) framing and the partial final chunk |

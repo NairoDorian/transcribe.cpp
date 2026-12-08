@@ -23,6 +23,7 @@ ALL_OPTION_TYPES = [
     t.ParakeetStreamOptions,
     t.ParakeetBufferedStreamOptions,
     t.SortformerDiarizeOptions,
+    t.Nemotron3DiarDiarizeOptions,
     t.VoxtralRealtimeStreamOptions,
 ]
 
@@ -87,6 +88,20 @@ def test_sortformer_diarize_preset_maps_to_enum_value():
     assert default.preset == _generated.TRANSCRIBE_SORTFORMER_PRESET_DEFAULT
 
 
+def test_nemotron3_diar_diarize_preset_maps_to_enum_value():
+    cls = t.Nemotron3DiarDiarizeOptions
+    assert cls._slot == "diarize_run"
+    assert cls._kind == _generated.TRANSCRIBE_EXT_KIND_NEMOTRON3_DIAR_DIARIZE
+    built = cls(preset="ultra_low_latency")._build()
+    assert built.preset == _generated.TRANSCRIBE_NEMOTRON3_DIAR_PRESET_ULTRA_LOW_LATENCY
+    assert cls()._build().preset == _generated.TRANSCRIBE_NEMOTRON3_DIAR_PRESET_DEFAULT
+
+
+def test_nemotron3_diar_unknown_preset_rejected():
+    with pytest.raises(ValueError, match="preset"):
+        t.Nemotron3DiarDiarizeOptions(preset="high_latency")  # type: ignore[arg-type]
+
+
 # --- model-gated: resolve_family validation + a real extension run ----------
 
 
@@ -144,7 +159,8 @@ def test_run_batch_accepts_family(model_path, audio_pcm):
 def test_supports_probe_all_features(model_path):
     with t.Model(model_path) as model:
         for feature in ("initial_prompt", "temperature_fallback", "long_form",
-                        "cancellation", "pnc", "itn", "diarization"):
+                        "cancellation", "pnc", "itn", "diarization",
+                        "transcript_style"):
             assert model.supports(feature) in (True, False)
         with pytest.raises(t.InvalidArgument, match="unknown feature"):
             model.supports("levitation")

@@ -63,12 +63,15 @@ for segment in transcript.segments {
 `run` is blocking; `try await session.run(pcm)` uses the async convenience
 overload and hops the work off the caller's thread.
 
-### Punctuation, capitalization, and text normalization
+### Punctuation, capitalization, text normalization, and transcript style
 
 `RunOptions.pnc` and `RunOptions.itn` default to preserving each model family's
 shipped behavior. Probe `model.supports(.pnc)` or `.itn` before selecting
-`.off`/`.on`. The same `RunOptions` is accepted by single runs, batches,
-streams, and `Transcribe.transcribe`.
+`.off`/`.on`. `RunOptions.transcriptStyle` selects `.verbatim` (keep fillers
+and repetitions) or `.clean` (remove them) where
+`model.supports(.transcriptStyle)`; elsewhere a non-default value logs a
+warning and the model's default output is returned. The same `RunOptions` is
+accepted by single runs, batches, streams, and `Transcribe.transcribe`.
 
 ```swift
 let options = RunOptions(pnc: .off, itn: .on)
@@ -112,6 +115,25 @@ let turns = try model.diarizeSession().run(
     pcm, options: DiarizeOptions(family: .sortformer(.init(preset: .veryHighLatency))))
 for t in turns { print(t.speakerId, t.t0Ms, t.t1Ms) }
 ```
+
+When `diarizeInfo.supportsStreaming`, `stream(options:)` takes live audio in
+pieces of any size: each `feed` returns every turn so far and `processedMs` (a
+turn ending there is still in progress), and `flush` closes the open turns
+with the same result as `run` (`docs/diarize.md`). Pass `.lowLatency` for
+live use; the default is the model's offline operating point.
+
+```swift
+let diarizer = try model.diarizeSession()
+let stream = try diarizer.stream(
+    options: DiarizeOptions(family: .sortformer(.init(preset: .lowLatency))))  // ~1 s behind
+for piece in microphone() {                      // [Float], 16 kHz mono
+    let update = try stream.feed(piece)
+    let speaking = update.segments.filter { $0.t1Ms == update.processedMs }
+}
+let turns = try stream.flush().segments
+```
+
+`reset()` (or releasing the stream) ends the stream and drops its pending audio.
 
 `capabilities` and `session()` throw `.unsupportedRole` on a model without `.asr`.
 
@@ -233,7 +255,8 @@ The active `run`, `runBatch`, or stream feed throws `TranscribeError.aborted`
 with any partial transcript preserved. Async `run`/`runBatch` also bridge Swift
 task cancellation when no custom token is installed. Role sessions
 (`DiarizeSession`, `LangIdSession`, `VadSession`, `TurnSession`, including a
-VAD or turn stream feed) take a token the same way.
+diarize, VAD or turn stream feed or flush) take a token the same way; an
+aborted diarize stream feed or flush ends that stream.
 
 ## C, Objective-C, and C++
 

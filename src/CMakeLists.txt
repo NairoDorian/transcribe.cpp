@@ -318,6 +318,9 @@ set(_srcs_silero_vad
 
 set(_srcs_smart_turn
     arch/smart_turn/model.cpp
+    arch/whisper/weights.cpp
+    arch/whisper/encoder.cpp
+    conformer/conformer.cpp
 )
 
 set(_srcs_sava
@@ -531,7 +534,7 @@ endif()
 
 target_include_directories(transcribe
     PUBLIC
-        $<BUILD_INTERFACE:${CMAKE_SOURCE_DIR}/include>
+        $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/include>
     PRIVATE
         # Internal headers (transcribe-loader.h, transcribe-arch.h) live
         # alongside the .cpp files. PRIVATE so they never escape into the
@@ -540,7 +543,7 @@ target_include_directories(transcribe
         # Generated build-provenance header (transcribe-build-info.h), produced
         # by the top-level CMakeLists.txt. PRIVATE: it is an internal detail of
         # the build-id string in transcribe.cpp, not part of the public API.
-        ${CMAKE_BINARY_DIR}/generated
+        ${PROJECT_BINARY_DIR}/generated
 )
 
 # The C++ standard is set globally (CMAKE_CXX_STANDARD in the top-level file), so
@@ -618,7 +621,7 @@ if(TRANSCRIBE_SHARED_EMBED)
     # transcribe_backend_kinds is defined in cmake/transcribe-backend-kinds.cmake
     # (included later by transcribe-install.cmake at the top level). Include it
     # here so we can resolve backend target names during the src/ configure pass.
-    include("${CMAKE_SOURCE_DIR}/cmake/transcribe-backend-kinds.cmake")
+    include("${PROJECT_SOURCE_DIR}/cmake/transcribe-backend-kinds.cmake")
     transcribe_backend_kinds(_embed_kinds _embed_backend_targets)
     foreach(_be ${_embed_backend_targets})
         if(TARGET ${_be})
@@ -715,9 +718,9 @@ endif()
 if(WIN32 AND MSVC AND (TRANSCRIBE_BUILD_SHARED OR TRANSCRIBE_SHARED_EMBED))
     set(TRANSCRIBE_RC_FILEVERSION
         "${TRANSCRIBE_VERSION_MAJOR},${TRANSCRIBE_VERSION_MINOR},${TRANSCRIBE_VERSION_PATCH},0")
-    set(TRANSCRIBE_RC_FILE "${CMAKE_BINARY_DIR}/generated/transcribe-version.rc")
+    set(TRANSCRIBE_RC_FILE "${PROJECT_BINARY_DIR}/generated/transcribe-version.rc")
     configure_file(
-        "${CMAKE_SOURCE_DIR}/cmake/transcribe-version.rc.in"
+        "${PROJECT_SOURCE_DIR}/cmake/transcribe-version.rc.in"
         "${TRANSCRIBE_RC_FILE}"
         @ONLY)
     target_sources(transcribe PRIVATE "${TRANSCRIBE_RC_FILE}")
@@ -737,7 +740,15 @@ endif()
 # Dynamic Architecture Plugins (TRANSCRIBE_ARCH_DL)
 # -----------------------------------------------------------------------------
 if(TRANSCRIBE_ARCH_DL)
-    set_target_properties(transcribe PROPERTIES WINDOWS_EXPORT_ALL_SYMBOLS ON)
+    # Architecture plugins link against internal transcribe::* symbols in
+    # libtranscribe, so export all symbols on Windows (WINDOWS_EXPORT_ALL_SYMBOLS)
+    # and lift the default hidden visibility on Unix/macOS for this target.
+    set_target_properties(transcribe PROPERTIES
+        WINDOWS_EXPORT_ALL_SYMBOLS ON
+        C_VISIBILITY_PRESET default
+        CXX_VISIBILITY_PRESET default
+        VISIBILITY_INLINES_HIDDEN OFF
+    )
 
     add_custom_target(transcribe-plugins COMMENT "Build all enabled architecture plugins")
 
@@ -813,15 +824,15 @@ if(TRANSCRIBE_ARCH_DL)
             TRANSCRIBE_PLUGIN_ARCH_NS=${_fam}
             TRANSCRIBE_ENABLE_ARCH_${_fam_upper}=1
         )
-        if("sortformer" IN_LIST _enabled_families)
+        if(_fam STREQUAL "parakeet" OR _fam STREQUAL "sortformer")
             target_compile_definitions(transcribe-arch-${_fam} PRIVATE TRANSCRIBE_ENABLE_ARCH_SORTFORMER=1)
         endif()
         target_include_directories(transcribe-arch-${_fam}
             PUBLIC
-                $<BUILD_INTERFACE:${CMAKE_SOURCE_DIR}/include>
+                $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/include>
             PRIVATE
                 ${CMAKE_CURRENT_SOURCE_DIR}
-                ${CMAKE_BINARY_DIR}/generated
+                ${PROJECT_BINARY_DIR}/generated
         )
         target_link_libraries(transcribe-arch-${_fam} PRIVATE transcribe ggml)
         if(_has_blas)

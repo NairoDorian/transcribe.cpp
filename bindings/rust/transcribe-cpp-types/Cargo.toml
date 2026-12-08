@@ -8,7 +8,6 @@ description = "Plain-data types of transcribe.cpp's Rust binding (options, resul
 license = "MIT"
 readme = "README.md"
 repository = "https://github.com/NairoDorian/transcribe.cpp"
-homepage = "https://github.com/NairoDorian/transcribe.cpp"
 keywords = ["transcription", "speech", "asr", "stt", "serde"]
 categories = ["multimedia::audio", "data-structures"]
 

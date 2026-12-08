@@ -13,9 +13,13 @@ target_link_libraries(transcribe-bench
         transcribe-common-example
 )
 
+if(TRANSCRIBE_ARCH_DL AND TARGET transcribe-plugins)
+    add_dependencies(transcribe-bench transcribe-plugins)
+endif()
+
 transcribe_apply_warnings(transcribe-bench)
 transcribe_use_utf8_codepage(transcribe-bench)
 
 set_target_properties(transcribe-bench PROPERTIES
-    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+    RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}/bin"
 )

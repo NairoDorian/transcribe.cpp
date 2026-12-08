@@ -107,7 +107,7 @@ const pkg = {
   version,
   description: `Prebuilt transcribe.cpp native library for ${tuple}.`,
   license: "MIT",
-  repository: { type: "git", url: "git+https://github.com/handy-computer/transcribe.cpp.git" },
+  repository: { type: "git", url: "git+https://github.com/NairoDorian/transcribe.cpp.git" },
   os: [spec.os],
   cpu: [spec.cpu],
   ...(spec.libc ? { libc: [spec.libc] } : {}),

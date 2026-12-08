@@ -22,7 +22,6 @@ readme = "bindings/rust/sys/README.md"
 # The fork, not upstream handy-computer/transcribe.cpp: a crate packaged from
 # this tree must not advertise a repository that lacks its own sources.
 repository = "https://github.com/NairoDorian/transcribe.cpp"
-homepage = "https://github.com/NairoDorian/transcribe.cpp"
 keywords = ["transcription", "speech", "asr", "stt", "ggml"]
 categories = ["multimedia::audio", "external-ffi-bindings"]
 links = "transcribe"

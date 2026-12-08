@@ -17,6 +17,11 @@ pub const DENOISE_MAX_GRACE_MS: u32 = 5000;
 
 /// The suppressor's tunables; all apply from the next frame on.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(default)
+)]
 pub struct DenoiseParams {
     /// Wet/dry mix, 0 ..= 1: 1 = RNNoise's output, 0 = the input untouched
     /// (one frame late, like the wet side).

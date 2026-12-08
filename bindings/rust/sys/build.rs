@@ -42,6 +42,22 @@ fn feature(name: &str) -> bool {
     env::var_os(format!("CARGO_FEATURE_{name}")).is_some()
 }
 
+/// True when an env var is set to a non-empty, non-falsy value
+/// (`0`, `false`, `off`, `no` are treated as disabled).
+fn env_truthy(name: &str) -> bool {
+    match env::var(name) {
+        Ok(v) => {
+            let t = v.trim();
+            !t.is_empty()
+                && !t.eq_ignore_ascii_case("0")
+                && !t.eq_ignore_ascii_case("false")
+                && !t.eq_ignore_ascii_case("off")
+                && !t.eq_ignore_ascii_case("no")
+        }
+        Err(_) => false,
+    }
+}
+
 /// Split a CMAKE_ARGS-style string into individual arguments, honoring simple
 /// double-quotes so a value containing spaces survives (e.g. `-DFOO="a b"`).
 /// Whitespace-separated otherwise; quotes are stripped from the emitted token.
@@ -127,20 +143,26 @@ fn main() {
     }
 
     println!("cargo:rerun-if-env-changed=TRANSCRIBE_CACHE_DIR");
+    println!("cargo:rerun-if-env-changed=TRANSCRIBE_CACHE_KEEP");
     println!("cargo:rerun-if-env-changed=TRANSCRIBE_FORCE_REBUILD");
     println!("cargo:rerun-if-env-changed=TRANSCRIBE_CUDA_ARCHITECTURES");
     println!("cargo:rerun-if-env-changed=CMAKE_CUDA_ARCHITECTURES");
     println!("cargo:rerun-if-env-changed=TRANSCRIBE_NO_CCACHE");
     println!("cargo:rerun-if-env-changed=TRANSCRIBE_CCACHE_PATH");
+    println!("cargo:rerun-if-env-changed=GGML_CCACHE");
     println!("cargo:rerun-if-env-changed=TRANSCRIBE_NO_NINJA");
     println!("cargo:rerun-if-env-changed=TRANSCRIBE_NINJA_PATH");
+    println!("cargo:rerun-if-env-changed=CMAKE_GENERATOR");
     println!("cargo:rerun-if-env-changed=TRANSCRIBE_MODEL_SET");
     println!("cargo:rerun-if-env-changed=TRANSCRIBE_MODELS");
     println!("cargo:rerun-if-env-changed=TRANSCRIBE_CMAKE_ARGS");
     println!("cargo:rerun-if-env-changed=CMAKE_ARGS");
+    for var in ["CC", "CXX", "CFLAGS", "CXXFLAGS", "CUDACXX", "CUDAHOSTCXX"] {
+        println!("cargo:rerun-if-env-changed={var}");
+    }
 
     // Explicit escape hatch: skip the persistent cache and compile from source.
-    let force_rebuild = env::var_os("TRANSCRIBE_FORCE_REBUILD").is_some();
+    let force_rebuild = env_truthy("TRANSCRIBE_FORCE_REBUILD");
     let out_dir = PathBuf::from(env::var_os("OUT_DIR").expect("OUT_DIR"));
 
     // `dynamic-backends` (loadable backend modules) requires a shared library,
@@ -161,84 +183,107 @@ fn main() {
     let is_apple = matches!(target_os.as_str(), "macos" | "ios");
     let is_x86 = matches!(target_arch.as_str(), "x86" | "x86_64");
 
-    let mut active_features = Vec::new();
+    let mut active_features: Vec<String> = Vec::new();
     if shared {
-        active_features.push("shared");
+        active_features.push("shared".into());
     }
     if dynamic_backends {
-        active_features.push("dynamic-backends");
+        active_features.push("dynamic-backends".into());
     }
     if arch_dl {
-        active_features.push("arch-dl");
+        active_features.push("arch-dl".into());
     }
     if feature("METAL") {
-        active_features.push("metal");
+        active_features.push("metal".into());
     }
     if feature("VULKAN") {
-        active_features.push("vulkan");
+        active_features.push("vulkan".into());
     }
     if feature("CUDA") {
-        active_features.push("cuda");
+        active_features.push("cuda".into());
     }
     if feature("ROCM") {
-        active_features.push("rocm");
+        active_features.push("rocm".into());
     }
     if feature("OPENMP") {
-        active_features.push("openmp");
+        active_features.push("openmp".into());
     }
     let model_set_env = env::var("TRANSCRIBE_MODEL_SET").unwrap_or_default();
-    if feature("MINIMAL_MULTILINGUAL") {
-        active_features.push("minimal-multilingual");
-    } else if !model_set_env.is_empty() {
-        active_features.push(&model_set_env);
+    let models_env = env::var("TRANSCRIBE_MODELS").ok();
+    let models = models_env.as_deref().map(str::trim).unwrap_or_default();
+    let model_set = if feature("MINIMAL_MULTILINGUAL") {
+        "minimal-multilingual"
+    } else if !model_set_env.trim().is_empty() {
+        model_set_env.trim()
+    } else if !models.is_empty() {
+        "custom"
+    } else {
+        "full"
+    };
+    active_features.push(format!("model_set={model_set}"));
+    if !models.is_empty() {
+        active_features.push(format!("models={models}"));
     }
 
     let is_cuda = feature("CUDA");
     let cuda_arch = resolve_cuda_arch(is_cuda);
 
-    let cmake_args_env = env::var("TRANSCRIBE_CMAKE_ARGS")
-        .or_else(|_| env::var("CMAKE_ARGS"))
-        .ok();
-    // TRANSCRIBE_MODELS picks the compiled families just like the model set,
-    // so it is part of the key: changing it must be a miss, not a stale hit.
-    let models_env = env::var("TRANSCRIBE_MODELS").ok();
-    if let Some(models) = models_env.as_deref().filter(|m| !m.trim().is_empty()) {
-        active_features.push(models);
+    // Hash BOTH TRANSCRIBE_CMAKE_ARGS and CMAKE_ARGS because both are forwarded
+    // to CMake below.
+    let mut combined_cmake_args = Vec::new();
+    for var in ["TRANSCRIBE_CMAKE_ARGS", "CMAKE_ARGS"] {
+        if let Ok(extra) = env::var(var) {
+            let t = extra.trim();
+            if !t.is_empty() {
+                combined_cmake_args.push(format!("{var}={t}"));
+            }
+        }
     }
+    let cmake_args_key = if combined_cmake_args.is_empty() {
+        None
+    } else {
+        Some(combined_cmake_args.join(";"))
+    };
 
-    // Cache key includes a source-tree fingerprint (max mtime across tracked
-    // source dirs), targeted CUDA arch, and CMake configure flags so the
-    // persistent cache invalidates automatically when transcribe.cpp sources
-    // change (git pull, local edit), when switching between dev (single-arch)
-    // and release (multi-arch), or when CMake configure flags change.
-    let cache_key = compute_cache_key(
+    // Cache key includes a full source-tree fingerprint (sorted path/size/mtime
+    // + git HEAD), compiler env vars, targeted CUDA arch, and all CMake args.
+    let (config_key, cache_key) = compute_cache_keys(
         &root,
         &target_os,
         &target_arch,
         &target_env,
         &active_features,
         cuda_arch.as_deref(),
-        cmake_args_env.as_deref(),
+        cmake_args_key.as_deref(),
     );
     let cache_dir = get_cache_root().join(&cache_key);
 
-    // Persistent cache hit: copy the cached install into OUT_DIR and skip
-    // CMake entirely — so `bun run tauri dev` only rebuilds transcribe.cpp
-    // when its sources or configuration moved (key differs → miss → build).
-    // Only an entry under this exact key is ever used: a key-less fallback
-    // would hand one configuration's library to another (CPU vs CUDA, a
-    // different model set) with nothing to say so. An explicit prebuilt
-    // install goes through TRANSCRIBE_DIR above instead.
-    if !force_rebuild {
-        if let Some(manifest) = find_manifest(&cache_dir) {
-            println!(
-                "cargo:warning=transcribe-cpp-sys: [CACHE HIT] Using persistent cached build from {} (0s compile time)",
-                cache_dir.display()
-            );
-            clear_install_tree(&out_dir);
-            let _ = copy_dir_all(&cache_dir, &out_dir);
-            emit_link_lines(&out_dir, &manifest);
-            return;
+    // Persistent cache hit: copy the cached install into OUT_DIR and verify
+    // that the copied manifest exists before skipping CMake.
+    if !force_rebuild && find_manifest(&cache_dir).is_some() {
+        clear_install_tree(&out_dir);
+        match copy_dir_all(&cache_dir, &out_dir) {
+            Ok(()) => {
+                if let Some(out_manifest) = find_manifest(&out_dir) {
+                    println!(
+                        "cargo:warning=transcribe-cpp-sys: [CACHE HIT] Using persistent cached build from {} (0s compile time)",
+                        cache_dir.display()
+                    );
+                    let _ = std::fs::write(cache_dir.join(".last_used"), b"");
+                    emit_link_lines(&out_dir, &out_manifest);
+                    return;
+                }
+                println!(
+                    "cargo:warning=transcribe-cpp-sys: cached build at {} had no manifest after copy -> rebuilding",
+                    cache_dir.display()
+                );
+            }
+            Err(e) => {
+                println!(
+                    "cargo:warning=transcribe-cpp-sys: failed to restore cached build from {} ({e}) -> rebuilding",
+                    cache_dir.display()
+                );
+            }
         }
     }
 
@@ -261,14 +306,19 @@ fn main() {
         .define("TRANSCRIBE_ARCH_DL", if arch_dl { "ON" } else { "OFF" });
 
     // Ninja Generator Setup:
-    // On Windows with MSVC, setup MSVC environment (via vcvars64.bat if needed)
-    // and configure Ninja for fast parallel compilation if available.
-    let ninja_disabled = env::var("TRANSCRIBE_NO_NINJA").is_ok()
-        || env::var("CMAKE_GENERATOR").as_deref() == Ok("Visual Studio");
+    // On Windows with MSVC, setup MSVC environment (via vcvarsall.bat matching
+    // CARGO_CFG_TARGET_ARCH if needed) and configure Ninja for fast parallel
+    // compilation if available. Respect an explicit non-Ninja CMAKE_GENERATOR.
+    let explicit_non_ninja = env::var("CMAKE_GENERATOR")
+        .ok()
+        .as_deref()
+        .map(str::trim)
+        .is_some_and(|g| !g.is_empty() && !g.eq_ignore_ascii_case("ninja"));
+    let ninja_disabled = env_truthy("TRANSCRIBE_NO_NINJA") || explicit_non_ninja;
 
     let mut using_ninja = false;
     if !ninja_disabled {
-        let msvc_ok = setup_msvc_environment();
+        let msvc_ok = setup_msvc_environment(&target_os, &target_arch, &target_env);
         if msvc_ok {
             if let Some(ninja_path) = find_ninja() {
                 println!(
@@ -378,6 +428,8 @@ fn main() {
             println!(
                 "cargo:warning=transcribe-cpp-sys: [CUDA RELEASE] Targeting full distribution multi-arch set"
             );
+            cfg.configure_arg("-U");
+            cfg.configure_arg("CMAKE_CUDA_ARCHITECTURES");
         }
     }
     if feature("ROCM") {
@@ -385,8 +437,11 @@ fn main() {
     }
 
     // ccache: compiler caching to accelerate recompilation on cache misses
-    let ccache_disabled =
-        env::var("TRANSCRIBE_NO_CCACHE").is_ok() || env::var("GGML_CCACHE").as_deref() == Ok("OFF");
+    let ccache_disabled = env_truthy("TRANSCRIBE_NO_CCACHE")
+        || env::var("GGML_CCACHE")
+            .ok()
+            .as_deref()
+            .is_some_and(|v| v.trim().eq_ignore_ascii_case("off") || v.trim() == "0");
     if !ccache_disabled {
         if let Some(ccache) = find_ccache() {
             println!(
@@ -396,15 +451,23 @@ fn main() {
             let ccache_str = ccache.to_string_lossy();
             cfg.define("CMAKE_C_COMPILER_LAUNCHER", &*ccache_str);
             cfg.define("CMAKE_CXX_COMPILER_LAUNCHER", &*ccache_str);
-            let is_sccache = ccache_str.to_lowercase().contains("sccache");
-            if is_cuda && !(is_sccache && target_os == "windows") {
+            // Neither ccache nor sccache reliably wraps nvcc with MSVC on Windows.
+            if is_cuda && target_os != "windows" {
                 cfg.define("CMAKE_CUDA_COMPILER_LAUNCHER", &*ccache_str);
+            } else {
+                cfg.define("CMAKE_CUDA_COMPILER_LAUNCHER", "");
             }
         } else {
             cfg.define("GGML_CCACHE", "OFF");
+            cfg.define("CMAKE_C_COMPILER_LAUNCHER", "");
+            cfg.define("CMAKE_CXX_COMPILER_LAUNCHER", "");
+            cfg.define("CMAKE_CUDA_COMPILER_LAUNCHER", "");
         }
     } else {
         cfg.define("GGML_CCACHE", "OFF");
+        cfg.define("CMAKE_C_COMPILER_LAUNCHER", "");
+        cfg.define("CMAKE_CXX_COMPILER_LAUNCHER", "");
+        cfg.define("CMAKE_CUDA_COMPILER_LAUNCHER", "");
     }
 
     // Keep OpenMP OFF unless explicitly opted in. TRANSCRIBE_USE_OPENMP already
@@ -432,23 +495,7 @@ fn main() {
     // CMakeLists-forced OFF on every platform; `--features openmp` is the only
     // opt-in. See the "OpenMP — CENTRAL POLICY" block in the root CMakeLists.txt.
 
-    // Both are defined on every configure, defaults included. Cargo reruns
-    // this script in the same OUT_DIR when only an environment variable
-    // changes, and a CMake cache keeps any -D value it is not given again: a
-    // build after unsetting TRANSCRIBE_MODEL_SET would otherwise still build
-    // the old set (and save it under the new configuration's cache key). A
-    // family list on its own selects the custom set, the only one CMake reads
-    // TRANSCRIBE_MODELS for.
-    let models = models_env.as_deref().map(str::trim).unwrap_or_default();
-    let model_set = if feature("MINIMAL_MULTILINGUAL") {
-        "minimal-multilingual"
-    } else if !model_set_env.is_empty() {
-        model_set_env.as_str()
-    } else if !models.is_empty() {
-        "custom"
-    } else {
-        "full"
-    };
+    // Both are defined on every configure, defaults included (resolved above).
     cfg.define("TRANSCRIBE_MODEL_SET", model_set);
     cfg.define("TRANSCRIBE_MODELS", models);
 
@@ -461,7 +508,6 @@ fn main() {
     // reconstructed from the regenerated manifest, so whatever this turns on is
     // linked correctly with no per-flag knowledge here.
     for var in ["TRANSCRIBE_CMAKE_ARGS", "CMAKE_ARGS"] {
-        println!("cargo:rerun-if-env-changed={var}");
         if let Ok(extra) = env::var(var) {
             for arg in split_cmake_args(&extra) {
                 cfg.configure_arg(arg);
@@ -527,12 +573,25 @@ fn main() {
             false
         };
 
+        // If any non-source configure input changed (features, CMAKE_ARGS,
+        // CUDA arch, compiler env, etc.), drop CMakeCache.txt so removed -D
+        // options do not linger in the reused OUT_DIR build directory.
+        let cfg_key_file = build_dir.join(".transcribe-config-key");
+        let prev_cfg_key = std::fs::read_to_string(&cfg_key_file).ok();
+        let config_changed = prev_cfg_key.as_deref().map(str::trim) != Some(config_key.as_str());
+
         if should_clean || sub_mismatch {
             println!(
                 "cargo:warning=transcribe-cpp-sys: Generator changed or build path moved -> cleaning build directory {}",
                 build_dir.display()
             );
             let _ = std::fs::remove_dir_all(&build_dir);
+        } else if config_changed && cache_txt.is_file() {
+            println!(
+                "cargo:warning=transcribe-cpp-sys: Configure options changed -> clearing stale {}",
+                cache_txt.display()
+            );
+            let _ = std::fs::remove_file(&cache_txt);
         }
     }
 
@@ -541,6 +600,7 @@ fn main() {
     // configuration's install goes first (the build tree itself is kept).
     clear_install_tree(&out_dir);
     let prefix = cfg.build();
+    let _ = std::fs::write(build_dir.join(".transcribe-config-key"), &config_key);
     // Emit downstream paths via the durable OUT_DIR, not the junction — cargo
     // caches them across builds, and the junction may be deleted between runs.
     let prefix = if short.is_some() {
@@ -552,11 +612,20 @@ fn main() {
     let manifest = find_manifest(&prefix)
         .unwrap_or_else(|| panic!("transcribe-link.json not found under {}", prefix.display()));
 
-    // Cache build artifacts to persistent storage for all future builds. A
-    // partial entry under this key (an interrupted save has no manifest, so it
-    // was a miss) goes first, so the entry holds exactly this install.
-    let _ = std::fs::remove_dir_all(&cache_dir);
-    if let Err(e) = copy_dir_all(&prefix, &cache_dir) {
+    // Atomically save build artifacts to persistent cache via a pid-scoped temp
+    // dir + rename so concurrent or interrupted builds never expose partial trees.
+    let cache_root = get_cache_root();
+    let tmp_dir = cache_root.join(format!("{cache_key}.tmp.{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    let save_res = copy_dir_all(&prefix, &tmp_dir).and_then(|()| {
+        let _ = std::fs::write(tmp_dir.join(".last_used"), b"");
+        if cache_dir.exists() {
+            let _ = std::fs::remove_dir_all(&cache_dir);
+        }
+        std::fs::rename(&tmp_dir, &cache_dir)
+    });
+    if let Err(e) = save_res {
+        let _ = std::fs::remove_dir_all(&tmp_dir);
         println!(
             "cargo:warning=transcribe-cpp-sys: failed to cache build to {}: {e}",
             cache_dir.display()
@@ -566,7 +635,7 @@ fn main() {
             "cargo:warning=transcribe-cpp-sys: [CACHE SAVED] Cached transcribe-cpp artifacts to {}",
             cache_dir.display()
         );
-        evict_old_cache_entries(&get_cache_root(), &cache_dir);
+        evict_old_cache_entries(&cache_root, &cache_dir);
     }
 
     emit_link_lines(&prefix, &manifest);
@@ -795,12 +864,17 @@ fn emit_link_lines(prefix: &Path, manifest_path: &Path) {
     //    covers prebuilt TRANSCRIBE_DIR prefixes only if they are under target/.
     // 2. Copies: for artifacts launched directly (not via cargo), stage the
     //    DLLs next to the uplifted bins/examples.
-    if shared && is_windows {
-        println!(
-            "cargo:rustc-link-search=native={}",
-            prefix.join("bin").display()
-        );
-        stage_windows_dlls(prefix);
+    if is_windows {
+        if shared {
+            println!(
+                "cargo:rustc-link-search=native={}",
+                prefix.join("bin").display()
+            );
+            stage_windows_dlls(prefix, true);
+        } else {
+            // Prune any stale transcribe/ggml DLLs left by an earlier shared build.
+            stage_windows_dlls(prefix, false);
+        }
     }
 
     // Metadata for the safe crate's build script (DEP_TRANSCRIBE_* because this
@@ -850,17 +924,21 @@ fn emit_link_lines(prefix: &Path, manifest_path: &Path) {
 /// script (it owns the native build), which is always in the dep graph, so it
 /// covers the safe crate's artifacts too. Best-effort: copy failures warn
 /// rather than fail the build.
-fn stage_windows_dlls(prefix: &Path) {
+fn stage_windows_dlls(prefix: &Path, shared: bool) {
     let bin_dir = prefix.join("bin");
-    let dlls: Vec<PathBuf> = match std::fs::read_dir(&bin_dir) {
-        Ok(entries) => entries
-            .flatten()
-            .map(|e| e.path())
-            .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("dll"))
-            .collect(),
-        Err(_) => Vec::new(),
+    let dlls: Vec<PathBuf> = if shared {
+        match std::fs::read_dir(&bin_dir) {
+            Ok(entries) => entries
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("dll"))
+                .collect(),
+            Err(_) => Vec::new(),
+        }
+    } else {
+        Vec::new()
     };
-    if dlls.is_empty() {
+    if shared && dlls.is_empty() {
         println!(
             "cargo:warning=transcribe-cpp-sys: no DLLs under {} to stage for the shared posture",
             bin_dir.display()
@@ -885,26 +963,40 @@ fn stage_windows_dlls(prefix: &Path) {
         } else {
             profile_dir.join(sub)
         };
-        let _ = std::fs::create_dir_all(&dest);
-        for dll in &dlls {
-            if let Some(name) = dll.file_name() {
-                let _ = std::fs::copy(dll, dest.join(name));
+        if shared {
+            let _ = std::fs::create_dir_all(&dest);
+            for dll in &dlls {
+                if let Some(name) = dll.file_name() {
+                    let target = dest.join(name);
+                    if let Err(e) = std::fs::copy(dll, &target) {
+                        println!(
+                            "cargo:warning=transcribe-cpp-sys: failed to stage DLL {} -> {}: {e}",
+                            dll.display(),
+                            target.display()
+                        );
+                    }
+                }
             }
         }
-        // The copy is additive, so a ggml backend module this configuration
-        // does not build (the CUDA build's ggml-cuda.dll, staged before a
-        // CPU-only one) would stay beside the executables and be loaded from
-        // there. The ggml DLLs are this library's own; any not in the current
-        // install goes.
+        // The copy is additive, so a ggml backend module or architecture plugin
+        // this configuration does not build (e.g. ggml-cuda.dll, stale
+        // transcribe-arch-*.dll, or transcribe.dll after switching to static)
+        // would stay beside the executables and be loaded from there.
         if let Ok(entries) = std::fs::read_dir(&dest) {
             for entry in entries.flatten() {
                 let name = entry.file_name();
                 let Some(name) = name.to_str() else { continue };
-                let ours = name.starts_with("ggml") && name.ends_with(".dll");
+                let lower = name.to_ascii_lowercase();
+                let ours = lower.ends_with(".dll")
+                    && (lower.starts_with("ggml")
+                        || lower.starts_with("transcribe-arch-")
+                        || lower == "transcribe.dll");
                 if ours
-                    && !dlls
-                        .iter()
-                        .any(|d| d.file_name().and_then(|n| n.to_str()) == Some(name))
+                    && !dlls.iter().any(|d| {
+                        d.file_name()
+                            .and_then(|n| n.to_str())
+                            .is_some_and(|n| n.eq_ignore_ascii_case(name))
+                    })
                 {
                     let _ = std::fs::remove_file(entry.path());
                 }
@@ -917,7 +1009,10 @@ fn stage_windows_dlls(prefix: &Path) {
 /// (TRANSCRIBE_PREBUILT_DIR never reaches here: main() links it directly.)
 fn get_cache_root() -> PathBuf {
     if let Ok(dir) = env::var("TRANSCRIBE_CACHE_DIR") {
-        return PathBuf::from(dir);
+        let trimmed = dir.trim();
+        if !trimmed.is_empty() {
+            return PathBuf::from(trimmed);
+        }
     }
     let base = if cfg!(windows) {
         env::var_os("LOCALAPPDATA")
@@ -934,47 +1029,80 @@ fn get_cache_root() -> PathBuf {
     base.join("handy").join("transcribe_cpp_cache")
 }
 
-/// Compute a unique cache key for the target platform, enabled features,
-/// CMake configure flags, and source tree fingerprint. The source fingerprint
-/// (max mtime across tracked source dirs) ensures the cache invalidates when any
-/// source file changes. Hashing cmake_args ensures changing CMake build flags
-/// invalidates the cache and triggers a reconfigure.
-fn compute_cache_key(
+fn fnv1a_update(mut hash: u64, bytes: &[u8]) -> u64 {
+    for &b in bytes {
+        hash ^= u64::from(b);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    hash
+}
+
+/// Compute `(config_key, cache_key)`:
+/// - `config_key` hashes all non-source build configuration (target, features,
+///   model set/list, CUDA arch, CMake args, compiler env vars) so changes clear
+///   stale `CMakeCache.txt` in a reused `OUT_DIR`.
+/// - `cache_key` appends the full source-tree fingerprint (sorted file
+///   path/size/mtime + git HEAD) to index the persistent artifact cache.
+fn compute_cache_keys(
     root: &Path,
     target_os: &str,
     target_arch: &str,
     target_env: &str,
-    features: &[&str],
+    features: &[String],
     cuda_arch: Option<&str>,
     cmake_args: Option<&str>,
-) -> String {
-    let mut s = format!("{target_os}-{target_arch}-{target_env}-release-");
+) -> (String, String) {
+    let mut cfg_str = format!("{target_os}-{target_arch}-{target_env}-release-");
     let mut sorted_features = features.to_vec();
     sorted_features.sort();
     for f in sorted_features {
-        s.push_str(f);
-        s.push('_');
+        cfg_str.push_str(&f);
+        cfg_str.push('_');
     }
     if let Some(arch) = cuda_arch {
-        s.push_str("cudaarch-");
-        s.push_str(arch);
-        s.push('_');
+        cfg_str.push_str("cudaarch-");
+        cfg_str.push_str(arch);
+        cfg_str.push('_');
     }
     if let Some(extra) = cmake_args {
         let trimmed = extra.trim();
         if !trimmed.is_empty() {
-            s.push_str("args-");
-            s.push_str(trimmed);
-            s.push('_');
+            cfg_str.push_str("args-");
+            cfg_str.push_str(trimmed);
+            cfg_str.push('_');
         }
     }
-    s.push_str(&format!("src-{}", max_source_mtime(root)));
-    let mut hash: u64 = 0xcbf29ce484222325; // FNV-1a: stable across rustc versions
-    for b in s.bytes() {
-        hash ^= u64::from(b);
-        hash = hash.wrapping_mul(0x100000001b3);
+    for var in [
+        "CC",
+        "CXX",
+        "CFLAGS",
+        "CXXFLAGS",
+        "CUDACXX",
+        "CUDAHOSTCXX",
+        "CMAKE_GENERATOR",
+        "TRANSCRIBE_NO_NINJA",
+        "TRANSCRIBE_NO_CCACHE",
+        "GGML_CCACHE",
+    ] {
+        if let Ok(val) = env::var(var) {
+            let trimmed = val.trim();
+            if !trimmed.is_empty() {
+                cfg_str.push_str(var);
+                cfg_str.push('=');
+                cfg_str.push_str(trimmed);
+                cfg_str.push(';');
+            }
+        }
     }
-    format!("{target_os}_{target_arch}_{target_env}_{hash:016x}")
+    let cfg_hash = fnv1a_update(0xcbf29ce484222325, cfg_str.as_bytes());
+    let config_key = format!("{cfg_hash:016x}");
+
+    let mut full = cfg_str;
+    full.push_str("src-");
+    full.push_str(&source_fingerprint(root));
+    let full_hash = fnv1a_update(0xcbf29ce484222325, full.as_bytes());
+    let cache_key = format!("{target_os}_{target_arch}_{target_env}_{full_hash:016x}");
+    (config_key, cache_key)
 }
 
 /// Probe the local GPU compute capability via nvidia-smi.
@@ -1127,14 +1255,40 @@ fn find_ninja() -> Option<PathBuf> {
     None
 }
 
-/// Setup MSVC environment on Windows if cl.exe is not in PATH.
-/// Returns true if MSVC environment is active/ready.
-fn setup_msvc_environment() -> bool {
-    if !cfg!(windows) {
+/// Setup MSVC environment on Windows if cl.exe is not already configured for
+/// the Cargo target architecture. Returns true if the target environment is ready.
+fn setup_msvc_environment(target_os: &str, target_arch: &str, target_env: &str) -> bool {
+    if !cfg!(windows) || target_os != "windows" || target_env != "msvc" {
         return true;
     }
-    // If cl.exe is already runnable, environment is already set up.
-    if std::process::Command::new("cl.exe").output().is_ok() {
+    let host_arch = if cfg!(target_arch = "aarch64") {
+        "aarch64"
+    } else if cfg!(target_arch = "x86") {
+        "x86"
+    } else {
+        "x86_64"
+    };
+    let expected_vscmd_arch = match target_arch {
+        "aarch64" => "arm64",
+        "x86" => "x86",
+        _ => "x64",
+    };
+    let vcvars_arg = match (host_arch, target_arch) {
+        ("x86_64", "aarch64") => "amd64_arm64",
+        ("x86_64", "x86") => "amd64_x86",
+        ("aarch64", "aarch64") => "arm64",
+        ("aarch64", "x86_64") => "arm64_amd64",
+        ("x86", "x86") => "x86",
+        _ => "amd64",
+    };
+
+    // If cl.exe is already runnable and matches the requested target arch, reuse it.
+    let vscmd_matches = env::var("VSCMD_ARG_TGT_ARCH")
+        .ok()
+        .is_some_and(|v| v.trim().eq_ignore_ascii_case(expected_vscmd_arch));
+    if (host_arch == target_arch || vscmd_matches)
+        && std::process::Command::new("cl.exe").output().is_ok()
+    {
         return true;
     }
 
@@ -1155,13 +1309,18 @@ fn setup_msvc_environment() -> bool {
         return false;
     }
 
+    let required_component = if target_arch == "aarch64" {
+        "Microsoft.VisualStudio.Component.VC.Tools.ARM64"
+    } else {
+        "Microsoft.VisualStudio.Component.VC.Tools.x86.x64"
+    };
     let output = match std::process::Command::new(&vswhere_path)
         .args([
             "-latest",
             "-products",
             "*",
             "-requires",
-            "Microsoft.VisualStudio.Component.VC.Tools.x86.x64",
+            required_component,
             "-property",
             "installationPath",
         ])
@@ -1194,30 +1353,44 @@ fn setup_msvc_environment() -> bool {
         return false;
     }
 
-    let vcvars_bat = PathBuf::from(&vs_install).join(r"VC\Auxiliary\Build\vcvars64.bat");
-    if !vcvars_bat.is_file() {
+    let vcvarsall_bat = PathBuf::from(&vs_install).join(r"VC\Auxiliary\Build\vcvarsall.bat");
+    let vcvars64_bat = PathBuf::from(&vs_install).join(r"VC\Auxiliary\Build\vcvars64.bat");
+    let (vcvars_bat, vcvars_cmd_args): (PathBuf, &str) = if vcvarsall_bat.is_file() {
+        (vcvarsall_bat, vcvars_arg)
+    } else if target_arch == "x86_64" && vcvars64_bat.is_file() {
+        (vcvars64_bat, "")
+    } else {
         println!(
-            "cargo:warning=transcribe-cpp-sys: [MSVC] vcvars64.bat not found at {}",
-            vcvars_bat.display()
+            "cargo:warning=transcribe-cpp-sys: [MSVC] vcvarsall.bat not found at {}",
+            vcvarsall_bat.display()
         );
         return false;
-    }
+    };
 
-    // Execute vcvars64.bat and capture environment
+    // Execute vcvarsall.bat <arch> and capture environment
     #[cfg(windows)]
     use std::os::windows::process::CommandExt;
 
     let mut cmd = std::process::Command::new("cmd");
     cmd.args(["/d", "/s", "/c"]);
     #[cfg(windows)]
-    cmd.raw_arg(format!("\"\"{}\" >nul && set\"", vcvars_bat.display()));
+    if vcvars_cmd_args.is_empty() {
+        cmd.raw_arg(format!("\"\"{}\" >nul && set\"", vcvars_bat.display()));
+    } else {
+        cmd.raw_arg(format!(
+            "\"\"{}\" {} >nul && set\"",
+            vcvars_bat.display(),
+            vcvars_cmd_args
+        ));
+    }
 
     let cmd_output = match cmd.output() {
         Ok(o) if o.status.success() => o,
         Ok(o) => {
             let stderr = String::from_utf8_lossy(&o.stderr);
             println!(
-                "cargo:warning=transcribe-cpp-sys: [MSVC] vcvars64.bat failed with status {:?}: {}",
+                "cargo:warning=transcribe-cpp-sys: [MSVC] {} failed with status {:?}: {}",
+                vcvars_bat.display(),
                 o.status,
                 stderr.trim()
             );
@@ -1240,18 +1413,17 @@ fn setup_msvc_environment() -> bool {
             }
         }
     }
-    println!("cargo:warning=transcribe-cpp-sys: [MSVC] Loaded {count} environment variables from vcvars64.bat");
+    println!(
+        "cargo:warning=transcribe-cpp-sys: [MSVC] Loaded {count} environment variables from {} ({vcvars_arg})",
+        vcvars_bat.display()
+    );
     true
 }
 
-/// Keep the cache root bounded: every source change or configuration adds a
-/// full install (100+ MB with CUDA), and nothing else ever removes one. After
-/// a save, entries beyond the newest TRANSCRIBE_CACHE_KEEP (default 6) are
-/// deleted, oldest first. Only directories named like this script's keys
-/// (`<os>_<arch>_<env>_<16 hex>`) are candidates, and never the one just saved,
-/// so a custom TRANSCRIBE_CACHE_DIR holding anything else is left alone.
+/// Keep the cache root bounded (LRU by `.last_used` sentinel mtime, falling
+/// back to directory mtime). Only directories named like this script's keys
+/// (`<os>_<arch>_<env>_<16 hex>`) are candidates, and never `keep_dir`.
 fn evict_old_cache_entries(root: &Path, keep_dir: &Path) {
-    println!("cargo:rerun-if-env-changed=TRANSCRIBE_CACHE_KEEP");
     let keep = env::var("TRANSCRIBE_CACHE_KEEP")
         .ok()
         .and_then(|v| v.trim().parse::<usize>().ok())
@@ -1272,15 +1444,19 @@ fn evict_old_cache_entries(root: &Path, keep_dir: &Path) {
         .filter(|e| is_key(&e.file_name().to_string_lossy()))
         .filter(|e| e.path() != keep_dir)
         .filter_map(|e| {
-            let mtime = e.metadata().and_then(|m| m.modified()).ok()?;
-            Some((mtime, e.path()))
+            let p = e.path();
+            let mtime = std::fs::metadata(p.join(".last_used"))
+                .and_then(|m| m.modified())
+                .or_else(|_| e.metadata().and_then(|m| m.modified()))
+                .ok()?;
+            Some((mtime, p))
         })
         .collect();
     // The entry just saved counts toward `keep`.
     if found.len() < keep {
         return;
     }
-    found.sort_by_key(|e| std::cmp::Reverse(e.0)); // newest first
+    found.sort_by_key(|e| std::cmp::Reverse(e.0)); // most recently used first
     for (_, stale) in found.into_iter().skip(keep - 1) {
         if std::fs::remove_dir_all(&stale).is_ok() {
             println!(
@@ -1291,51 +1467,79 @@ fn evict_old_cache_entries(root: &Path, keep_dir: &Path) {
     }
 }
 
-/// Fingerprint the source trees that participate in the native build: the
-/// newest file modification time plus the file count and total size. When a
-/// source file changes (git pull, local edit) the newest mtime advances; a
-/// deleted or replaced file that leaves the newest mtime alone still moves the
-/// count or the size. Either way the cache key changes, forcing a recompile.
-/// Metadata-based (not a content hash) for speed.
-fn max_source_mtime(root: &Path) -> String {
-    let mut fp = SourceFingerprint::default();
+/// Fingerprint the source trees that participate in the native build by hashing
+/// sorted `(relative_path, size, mtime_nanos)` tuples across all tracked files
+/// plus `.git/HEAD` (and its target ref) so branch switches, edits, renames,
+/// and deletions all invalidate the cache cleanly.
+fn source_fingerprint(root: &Path) -> String {
+    let mut records: Vec<(String, u64, u128)> = Vec::new();
     for p in [
         "CMakeLists.txt",
+        "CMakePresets.json",
         "include",
         "src",
         "ggml",
         "cmake",
         "bindings/rust/sys",
     ] {
-        walk_mtimes(&root.join(p), &mut fp);
+        walk_fingerprint(root, &root.join(p), &mut records);
     }
-    let mtime = match fp
-        .max
-        .and_then(|t| t.duration_since(std::time::SystemTime::UNIX_EPOCH).ok())
-    {
-        Some(d) => format!("{:016x}", d.as_nanos()),
-        None => "0".to_string(),
+    records.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for (rel, len, mtime_ns) in &records {
+        hash = fnv1a_update(hash, rel.as_bytes());
+        hash = fnv1a_update(hash, &[0]);
+        hash = fnv1a_update(hash, &len.to_le_bytes());
+        hash = fnv1a_update(hash, &mtime_ns.to_le_bytes());
+    }
+    // Fold git HEAD/ref commit SHA when inside a checkout so switching commits
+    // or worktree metadata moves the fingerprint even if file mtimes were reset.
+    if let Some(git_id) = read_git_head_id(root) {
+        hash = fnv1a_update(hash, b"git:");
+        hash = fnv1a_update(hash, git_id.as_bytes());
+    }
+    format!("{hash:016x}-{}", records.len())
+}
+
+fn read_git_head_id(root: &Path) -> Option<String> {
+    let dot_git = root.join(".git");
+    let git_dir = if dot_git.is_dir() {
+        dot_git
+    } else if dot_git.is_file() {
+        let text = std::fs::read_to_string(&dot_git).ok()?;
+        let rel = text.trim().strip_prefix("gitdir:")?.trim();
+        let p = PathBuf::from(rel);
+        if p.is_absolute() { p } else { root.join(p) }
+    } else {
+        return None;
     };
-    format!("{mtime}-{}-{}", fp.files, fp.bytes)
+    let head = std::fs::read_to_string(git_dir.join("HEAD")).ok()?;
+    let head = head.trim();
+    if let Some(ref_path) = head.strip_prefix("ref:") {
+        let ref_rel = ref_path.trim();
+        if let Ok(sha) = std::fs::read_to_string(git_dir.join(ref_rel)) {
+            return Some(format!("{ref_rel}:{}", sha.trim()));
+        }
+        return Some(head.to_string());
+    }
+    Some(head.to_string())
 }
 
-#[derive(Default)]
-struct SourceFingerprint {
-    max: Option<std::time::SystemTime>,
-    files: u64,
-    bytes: u64,
-}
-
-fn walk_mtimes(path: &Path, fp: &mut SourceFingerprint) {
+fn walk_fingerprint(root: &Path, path: &Path, records: &mut Vec<(String, u64, u128)>) {
     if path.is_file() {
         if let Ok(meta) = path.metadata() {
-            fp.files += 1;
-            fp.bytes = fp.bytes.wrapping_add(meta.len());
-            if let Ok(mtime) = meta.modified() {
-                if fp.max.is_none_or(|m| mtime > m) {
-                    fp.max = Some(mtime);
-                }
-            }
+            let rel = path
+                .strip_prefix(root)
+                .unwrap_or(path)
+                .to_string_lossy()
+                .replace('\\', "/");
+            let mtime_ns = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::SystemTime::UNIX_EPOCH).ok())
+                .map(|d| d.as_nanos())
+                .unwrap_or(0);
+            records.push((rel, meta.len(), mtime_ns));
         }
     } else if path.is_dir() {
         if let Ok(entries) = std::fs::read_dir(path) {
@@ -1350,7 +1554,7 @@ fn walk_mtimes(path: &Path, fp: &mut SourceFingerprint) {
                 {
                     continue;
                 }
-                walk_mtimes(&entry.path(), fp);
+                walk_fingerprint(root, &entry.path(), records);
             }
         }
     }
@@ -1398,9 +1602,9 @@ fn copy_dir_all(src: &Path, dst: &Path) -> std::io::Result<()> {
         let ty = entry.file_type()?;
         let dst_path = dst.join(&file_name);
         if ty.is_dir() {
-            copy_dir_all(&entry.path(), &dst_path)?
+            copy_dir_all(&entry.path(), &dst_path)?;
         } else {
-            let _ = std::fs::copy(entry.path(), dst_path);
+            std::fs::copy(entry.path(), dst_path)?;
         }
     }
     Ok(())

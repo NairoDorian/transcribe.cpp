@@ -166,7 +166,7 @@ _abi.verify_layouts(_lib)
 # Python package and native library must agree on the base (MAJOR.MINOR.PATCH)
 # release segment exactly; a packaging-only fix (0.0.1.post1) keeps the same
 # base and so still loads against the 0.0.1 native library.
-_native_version = _lib.transcribe_version().decode("ascii")
+_native_version = _lib.transcribe_version().decode("utf-8", errors="replace")
 if _base_version(_native_version) != _base_version(__version__):
     raise TranscribeError(
         f"transcribe_cpp {__version__} cannot use native library "

@@ -4,7 +4,7 @@
 //! libtranscribe and nothing here is needed. In an **`arch-dl`** build the core
 //! carries NONE of them: each family (parakeet, granite, qwen3_asr, whisper, …)
 //! ships as its own loadable module — `transcribe-arch-<family>.dll` on
-//! Windows, `libtranscribe-arch-<family>.so` / `.dylib` elsewhere — and the
+//! Windows, `transcribe-arch-<family>.so` / `.dylib` elsewhere — and the
 //! library resolves one at model-open time.
 //!
 //! A host normally does nothing at all: the library probes, in order, every
@@ -75,11 +75,11 @@ pub fn register_arch_dir(dir: impl AsRef<Path>) -> Result<()> {
 /// collapse to a single load. Call it BEFORE the first model load.
 ///
 /// Errors are classified by the C layer: [`crate::Error::InvalidArgument`] for
-/// a NUL in the path, [`crate::Error::ModelFileNotFound`] if no regular file is
-/// there, and [`crate::Error::ModelLoad`] when the file is present but is not a
-/// usable plugin — it failed to load, exports no `transcribe_arch_plugin_get`
-/// entry point, reports a different plugin ABI version, or uses a different
-/// architecture name than its filename implies.
+/// an empty path or NUL byte, [`crate::Error::ModelFileNotFound`] if no regular
+/// file is there, and [`crate::Error::UnsupportedArchitecture`] when the file
+/// is present but is not a usable plugin — it failed to load, exports no
+/// `transcribe_arch_plugin_get` entry point, or reports an incompatible plugin
+/// ABI version.
 ///
 /// ```no_run
 /// # use transcribe_cpp::Model;

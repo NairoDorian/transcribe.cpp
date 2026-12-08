@@ -100,10 +100,17 @@ endif()
 # it to the short form so it matches the `git rev-parse --short HEAD` shape
 # captured above.
 if(TRANSCRIBE_BUILD_COMMIT STREQUAL "unknown" AND DEFINED ENV{GITHUB_SHA})
-    string(SUBSTRING "$ENV{GITHUB_SHA}" 0 7 TRANSCRIBE_BUILD_COMMIT)
+    string(LENGTH "$ENV{GITHUB_SHA}" _transcribe_gh_sha_len)
+    if(_transcribe_gh_sha_len GREATER_EQUAL 7)
+        string(SUBSTRING "$ENV{GITHUB_SHA}" 0 7 TRANSCRIBE_BUILD_COMMIT)
+    elseif(_transcribe_gh_sha_len GREATER 0)
+        set(TRANSCRIBE_BUILD_COMMIT "$ENV{GITHUB_SHA}")
+    endif()
 endif()
 if(TRANSCRIBE_BUILD_BRANCH STREQUAL "unknown" AND DEFINED ENV{GITHUB_REF_NAME})
-    set(TRANSCRIBE_BUILD_BRANCH "$ENV{GITHUB_REF_NAME}")
+    if(NOT "$ENV{GITHUB_REF_NAME}" STREQUAL "")
+        set(TRANSCRIBE_BUILD_BRANCH "$ENV{GITHUB_REF_NAME}")
+    endif()
 endif()
 string(TIMESTAMP TRANSCRIBE_BUILD_DATE "%Y-%m-%dT%H:%M:%SZ" UTC)
 
@@ -242,8 +249,18 @@ option(TRANSCRIBE_GGML_BACKEND_DL "Build ggml backends as loadable modules" OFF)
 # living in an arch/ directory or next to libtranscribe, loaded on demand.
 option(TRANSCRIBE_ARCH_DL "Build model architectures as dynamic loadable plugins" OFF)
 
-if(TRANSCRIBE_ARCH_DL AND NOT TRANSCRIBE_BUILD_SHARED AND NOT TRANSCRIBE_SHARED_EMBED)
-    set(TRANSCRIBE_SHARED_EMBED ON)
+if(TRANSCRIBE_ARCH_DL)
+    if(TRANSCRIBE_SHARED_EMBED)
+        message(FATAL_ERROR
+            "TRANSCRIBE_ARCH_DL is incompatible with TRANSCRIBE_SHARED_EMBED "
+            "(embedding ggml statically would duplicate ggml globals across every architecture plugin; "
+            "pass -DTRANSCRIBE_BUILD_SHARED=ON instead)")
+    endif()
+    if(NOT TRANSCRIBE_BUILD_SHARED)
+        message(FATAL_ERROR
+            "TRANSCRIBE_ARCH_DL requires TRANSCRIBE_BUILD_SHARED=ON "
+            "(architecture plugins must share a single libggml and libtranscribe)")
+    endif()
 endif()
 
 # Conservative x86 floor: default GGML_NATIVE plus EVERY x86 SIMD tier to
@@ -321,6 +338,8 @@ elseif(TRANSCRIBE_HIP)
     set(TRANSCRIBE_BUILD_BACKEND "rocm")
 elseif(GGML_SYCL)
     set(TRANSCRIBE_BUILD_BACKEND "sycl")
+elseif(TRANSCRIBE_METAL)
+    set(TRANSCRIBE_BUILD_BACKEND "metal")
 elseif(TRANSCRIBE_VULKAN)
     set(TRANSCRIBE_BUILD_BACKEND "vulkan")
 endif()
@@ -436,6 +455,11 @@ set(GGML_BLAS OFF CACHE BOOL "" FORCE)
 # defaults them OFF ("llama.cpp only"). Not FORCE: -DGGML_CUDA_GRAPHS=OFF wins.
 set(GGML_CUDA_GRAPHS ON CACHE BOOL "ggml: use CUDA graphs")
 if(TRANSCRIBE_CUDA)
+    # Set CUDA C++ standard before ggml enables the CUDA language so nvcc
+    # always builds with C++20 even on a fresh configure.
+    set(CMAKE_CUDA_STANDARD 20)
+    set(CMAKE_CUDA_STANDARD_REQUIRED ON)
+    set(CMAKE_CUDA_EXTENSIONS OFF)
     # ggml v0.26.0 can select CCCL independently of the CUDA toolkit.
     # Keep the tested upstream release; -DGGML_CUDA_CCCL_VERSION= uses bundled headers.
     set(GGML_CUDA_CCCL_VERSION "v3.4.3" CACHE STRING "ggml: NVIDIA CCCL release (empty uses toolkit headers)")
@@ -549,6 +573,11 @@ endif()
 # shared libs for GGML_BACKEND_DL, so gate it on TRANSCRIBE_BUILD_SHARED
 # here for a clear configure-time error.
 if(TRANSCRIBE_GGML_BACKEND_DL)
+    if(TRANSCRIBE_SHARED_EMBED)
+        message(FATAL_ERROR
+            "TRANSCRIBE_GGML_BACKEND_DL is incompatible with TRANSCRIBE_SHARED_EMBED "
+            "(dynamic backend modules require shared ggml via -DTRANSCRIBE_BUILD_SHARED=ON)")
+    endif()
     if(NOT TRANSCRIBE_BUILD_SHARED)
         message(FATAL_ERROR
             "TRANSCRIBE_GGML_BACKEND_DL requires TRANSCRIBE_BUILD_SHARED=ON "
@@ -670,7 +699,5 @@ endif()
 
 # Consumer install rules (same placement constraint as above).
 if(TRANSCRIBE_INSTALL AND NOT SKBUILD)
-    install(FILES licenses/audio-cpp-Apache-2.0.txt
-        DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/transcribe)
     include(cmake/transcribe-install.cmake)
 endif()

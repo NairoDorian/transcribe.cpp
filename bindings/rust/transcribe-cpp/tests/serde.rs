@@ -4,16 +4,16 @@
 #![cfg(feature = "serde")]
 
 use transcribe_cpp::{
-    Backend, Capabilities, CommitPolicy, DeviceType, Diarize, DiarizeExtension, DiarizeInfo,
-    DiarizeOptions, DiarizeSessionOptions, DiarizeUpdate, ExtSlot, Feature, Itn, KvType,
-    LangIdCandidate, LangIdInfo, LangIdOptions, LangIdResult, LangIdSessionOptions,
+    Backend, Capabilities, CommitPolicy, DenoiseParams, DeviceType, Diarize, DiarizeExtension,
+    DiarizeInfo, DiarizeOptions, DiarizeSessionOptions, DiarizeUpdate, ExtSlot, Feature, Itn,
+    KvType, LangIdCandidate, LangIdInfo, LangIdOptions, LangIdResult, LangIdSessionOptions,
     MoonshineStreamingOptions, Nemotron3DiarDiarizeOptions, Nemotron3DiarPreset,
     ParakeetBufferedStreamOptions, ParakeetStreamOptions, Pnc, Role, Roles, RunExtension,
     RunOptions, Segment, SessionLimits, SessionOptions, SortformerDiarizeOptions, SortformerPreset,
     SpeakerSegment, StreamExtension, StreamOptions, StreamState, StreamText, StreamUpdate, Task,
     TimestampKind, Timings, Token, Transcript, TranscriptStyle, TurnInfo, TurnOptions, TurnResult,
-    TurnSessionOptions, VadInfo, VadOptions, VadResult, VadSegment, VadSessionOptions,
-    VoxtralRealtimeStreamOptions, WhisperRunOptions, Word,
+    TurnSessionOptions, VadGateParams, VadInfo, VadOptions, VadResult, VadSegment,
+    VadSessionOptions, VoxtralRealtimeStreamOptions, WhisperRunOptions, Word,
 };
 
 fn assert_serde<T: serde::Serialize + serde::de::DeserializeOwned>() {}
@@ -45,6 +45,8 @@ fn plain_data_types_are_serializable() {
     assert_serde::<VadOptions>();
     assert_serde::<TurnSessionOptions>();
     assert_serde::<TurnOptions>();
+    assert_serde::<DenoiseParams>();
+    assert_serde::<VadGateParams>();
     // Results.
     assert_serde::<DiarizeInfo>();
     assert_serde::<DiarizeUpdate>();
@@ -158,6 +160,15 @@ fn missing_fields_take_defaults() {
     assert!(speaker.p.is_nan(), "missing p decoded as {}", speaker.p);
 
     let langid: LangIdResult = serde_json::from_str(r#"{"allowed_mass":0.5}"#).unwrap();
+
+    let denoise: DenoiseParams = serde_json::from_str(r#"{"strength":0.6}"#).unwrap();
+    assert_eq!(
+        denoise,
+        DenoiseParams {
+            strength: 0.6,
+            ..Default::default()
+        }
+    );
     assert_eq!(langid.allowed_mass, 0.5);
     assert!(langid.candidates.is_empty());
     let candidate: LangIdCandidate = serde_json::from_str(r#"{"code":"en"}"#).unwrap();

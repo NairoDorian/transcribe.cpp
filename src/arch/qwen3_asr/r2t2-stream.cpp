@@ -38,6 +38,7 @@
 #include "transcribe-debug.h"
 #include "transcribe-env.h"
 #include "transcribe-log.h"
+#include "transcribe-prompting.h"
 // The public surface this file implements: the ext struct, its kind, and the
 // contract the validation below enforces. Included rather than restated so a
 // change to the header cannot leave the runtime validating a different range
@@ -278,12 +279,10 @@ struct TickOutcome {
 // whole accumulated audio, re-decodes the prompt with the current stable
 // prefix as a continuation, then rebuilds raw_decoded_/text_/fixed_text.
 //
-// `params` is deliberately null: the only field run_decode_pass reads from it
-// is spec_k_drafts, and this path drafts from `draft_tail` instead — the
-// previous tick's own hold-back, which is a far better guess than the 1-gram
-// lookup because the tokens it aims at are ones the model produced a moment ago
-// (see the note above draft_enabled). The family default is what a null params
-// selects, and the seed overrides it in any case.
+// Build a run_params view carrying the latched vocabulary/prompt context when
+// the caller configured prompting at stream_begin; null otherwise.
+// `spec_k_drafts` stays at the default (-1) so `draft_tail` (the previous
+// tick's rollback tail) remains the speculation source.
 transcribe_status decode_tick(QwenAsrSession * cc, QwenAsrModel * cm, bool final_flush, TickOutcome * out) {
     R2T2StreamState & st = cc->r2t2;
 
@@ -311,10 +310,25 @@ transcribe_status decode_tick(QwenAsrSession * cc, QwenAsrModel * cm, bool final
         suffix_ids.insert(suffix_ids.end(), prefix_ids.begin(), prefix_ids.end());
     }
 
+    std::vector<const char *> vocab_ptrs;
+    transcribe_run_params     prompt_params;
+    transcribe_run_params_init(&prompt_params);
+    const transcribe_run_params * pass_params = nullptr;
+    if (!st.vocabulary_owned.empty() || !st.prompt_owned.empty()) {
+        vocab_ptrs.reserve(st.vocabulary_owned.size());
+        for (const std::string & term : st.vocabulary_owned) {
+            vocab_ptrs.push_back(term.c_str());
+        }
+        prompt_params.vocabulary   = vocab_ptrs.empty() ? nullptr : vocab_ptrs.data();
+        prompt_params.n_vocabulary = static_cast<int32_t>(vocab_ptrs.size());
+        prompt_params.prompt       = st.prompt_owned.empty() ? nullptr : st.prompt_owned.c_str();
+        pass_params                = &prompt_params;
+    }
+
     DecodePassResult        pass;
     const transcribe_status decode_status = run_decode_pass(
-        cc, st.audio_accum.data(), static_cast<int>(st.audio_accum.size()),
-        /*params=*/nullptr, suffix_ids.empty() ? nullptr : &suffix_ids, k_max_new_tokens, &pass,
+        cc, st.audio_accum.data(), static_cast<int>(st.audio_accum.size()), pass_params,
+        suffix_ids.empty() ? nullptr : &suffix_ids, k_max_new_tokens, &pass,
         draft_enabled() && !st.draft_tail.empty() ? &st.draft_tail : nullptr, &st.enc_cache, &st.mel_stream,
         /*kv_reuse=*/true, lang, probe);
     if (decode_status != TRANSCRIBE_OK) {
@@ -526,23 +540,28 @@ void fill_update(const QwenAsrSession * cc, transcribe_stream_update * update, b
 // frames the fast path skipped; committed trails input by exactly the audio
 // still waiting in st.buffer, so the two are equal only when nothing is
 // buffered.
-void sync_session_cursors(QwenAsrSession * cc, int64_t fed_samples) {
-    const R2T2StreamState & st = cc->r2t2;
-    cc->stream_audio_input_us += fed_samples * 1000000LL / 16000LL;
-    const int64_t buffered_us     = static_cast<int64_t>(st.buffer.size()) * 1000000LL / 16000LL;
-    cc->stream_audio_committed_us = cc->stream_audio_input_us - buffered_us;
+void sync_session_cursors(QwenAsrSession * cc) {
+    const R2T2StreamState & st    = cc->r2t2;
+    cc->stream_audio_input_us     = (st.audio_input_samples * 1000000LL) / 16000LL;
+    cc->stream_audio_committed_us = (st.audio_committed_samples * 1000000LL) / 16000LL;
 }
 
 // True when the accumulated audio is long enough for the mel front-end to
-// produce frames.
+// produce frames without hitting center reflect-padding bounds.
 //
 // Needed because a caller may finalize a stream that never received usable
 // audio (feed nothing, or feed a few samples), and the decoder cannot run on
 // that. Decoding anyway would surface the front-end's INVALID_ARG as a failed
 // stream, when the correct answer is an empty transcript — the stream simply
-// had no speech in it. MelFrontend::compute requires at least two frames.
+// had no speech in it. MelFrontend::compute requires both at least two frames
+// and enough samples for reflect padding (win_length / n_fft/2 + 1).
 bool has_decodable_audio(const QwenAsrModel * cm, const std::vector<float> & audio) {
     if (!cm->mel.has_value() || audio.empty()) {
+        return false;
+    }
+    const size_t min_samples =
+        static_cast<size_t>(std::max({ cm->hparams.fe_win_length, cm->hparams.fe_n_fft / 2 + 1, 1 }));
+    if (audio.size() < min_samples) {
         return false;
     }
     return cm->mel->n_frames_for(audio.size()) >= 2;
@@ -589,14 +608,14 @@ transcribe_status drain_chunks(QwenAsrSession * cc, bool final_flush, transcribe
         const size_t take = final_flush ? st.buffer.size() : whole;
         final_pending     = false;
 
+        if (cc->poll_abort()) {
+            return TRANSCRIBE_ERR_ABORTED;
+        }
+
         st.audio_accum.insert(st.audio_accum.end(), st.buffer.begin(),
                               st.buffer.begin() + static_cast<ptrdiff_t>(take));
         st.buffer.erase(st.buffer.begin(), st.buffer.begin() + static_cast<ptrdiff_t>(take));
         st.audio_committed_samples += static_cast<int64_t>(take);
-
-        if (cc->poll_abort()) {
-            return TRANSCRIBE_ERR_ABORTED;
-        }
 
         // Too little audio for the front-end to produce frames (only reachable
         // on a final flush of a nearly-empty stream). The audio is already
@@ -697,6 +716,7 @@ namespace {
 // preserving step_arena and step_pipe so CUDA graphs stay warm across streams.
 void release_r2t2_stream_gpu(QwenAsrSession * cc) noexcept {
     cc->kv_cache.free();
+    cc->kv_prefix_ids.clear();
     transcribe::release_compute_scratch(cc->sched, cc->compute_ctx);
 }
 
@@ -713,7 +733,6 @@ bool is_r2t2_model(const QwenAsrModel * cm) {
 transcribe_status r2t2_stream_validate(const transcribe_session *       ctx,
                                        const transcribe_run_params *    run_params,
                                        const transcribe_stream_params * stream_params) {
-    (void) run_params;
     if (ctx == nullptr || ctx->model == nullptr) {
         return TRANSCRIBE_ERR_INVALID_ARG;
     }
@@ -727,11 +746,28 @@ transcribe_status r2t2_stream_validate(const transcribe_session *       ctx,
     if (cm->plan.scheduler_list.empty() || !cm->mel.has_value()) {
         return TRANSCRIBE_ERR_INVALID_ARG;
     }
-    // Pure: vets the extension value (and rejects an out-of-range cadence)
+    // Pure: vets the extension value and run_params language/allowlist
     // without touching the stream state, so a caller typo cannot destroy the
     // previous transcript.
     uint32_t chunk_ms = 0;
-    return resolve_r2t2_stream_ext(stream_params, &chunk_ms);
+    if (const transcribe_status st = resolve_r2t2_stream_ext(stream_params, &chunk_ms); st != TRANSCRIBE_OK) {
+        return st;
+    }
+    if (run_params != nullptr && run_params->language != nullptr && run_params->language[0] != '\0' &&
+        std::strcmp(run_params->language, "auto") != 0) {
+        std::vector<int32_t> probe_ids;
+        if (const transcribe_status enc = encode_language_prefix(cm->tok, run_params->language, probe_ids);
+            enc != TRANSCRIBE_OK) {
+            return enc;
+        }
+    }
+    LanguageConstraint probe_lc;
+    if (const transcribe_status lc =
+            prepare_language_constraint(cm->tok, cm->hparams.dec_vocab_size, run_params, probe_lc);
+        lc != TRANSCRIBE_OK) {
+        return lc;
+    }
+    return TRANSCRIBE_OK;
 }
 
 transcribe_status r2t2_stream_begin(transcribe_session *             ctx,
@@ -758,31 +794,47 @@ transcribe_status r2t2_stream_begin(transcribe_session *             ctx,
         return st;
     }
 
-    R2T2StreamState & st  = cc->r2t2;
-    st                    = R2T2StreamState{};
-    st.chunk_size_ms      = chunk_ms;
+    // Stage into locals before committing to the session so a validation
+    // error cannot leave cc->r2t2 or cc->lang_constraint half-mutated.
+    R2T2StreamState next{};
+    next.chunk_size_ms      = chunk_ms;
     // Frames per tick, latched now: 16 kHz is the only rate this pipeline
     // accepts, and chunk boundaries are counted in frames, so the divisor must
     // not be re-derived from anything that can change mid-stream.
-    st.chunk_size_samples = std::max<int64_t>(1, std::llround(static_cast<double>(chunk_ms) * 16000.0 / 1000.0));
+    next.chunk_size_samples = std::max<int64_t>(1, std::llround(static_cast<double>(chunk_ms) * 16000.0 / 1000.0));
 
     // Language hint. The caller's BCP-47 code is resolved to the canonical name
     // the text layer uses, because every r2t2:: function matches on "Chinese" /
     // "English" rather than on "zh" / "en" — a code passed through unresolved
     // would silently become an unsupported-language request inside
     // parse_asr_output.
-    if (run_params != nullptr && run_params->language != nullptr && run_params->language[0] != '\0') {
-        st.force_language = r2t2::resolve_language(run_params->language);
-        if (const transcribe_status enc = encode_language_prefix(cm->tok, run_params->language, st.prompt_seed_ids);
+    if (run_params != nullptr && run_params->language != nullptr && run_params->language[0] != '\0' &&
+        std::strcmp(run_params->language, "auto") != 0) {
+        next.force_language = r2t2::resolve_language(run_params->language);
+        if (const transcribe_status enc = encode_language_prefix(cm->tok, run_params->language, next.prompt_seed_ids);
             enc != TRANSCRIBE_OK) {
             return enc;
         }
     }
+    LanguageConstraint next_lc = cc->lang_constraint;
     if (const transcribe_status lc =
-            prepare_language_constraint(cm->tok, cm->hparams.dec_vocab_size, run_params, cc->lang_constraint);
+            prepare_language_constraint(cm->tok, cm->hparams.dec_vocab_size, run_params, next_lc);
         lc != TRANSCRIBE_OK) {
         return lc;
     }
+
+    // Latch generic prompting strings so decode_tick forwards them into
+    // encode_system_context on every tick.
+    if (run_params != nullptr) {
+        next.vocabulary_owned = transcribe::prompting::terms(run_params);
+        if (run_params->prompt != nullptr && run_params->prompt[0] != '\0') {
+            next.prompt_owned = run_params->prompt;
+        }
+    }
+
+    cc->r2t2             = std::move(next);
+    cc->lang_constraint  = std::move(next_lc);
+    R2T2StreamState & st = cc->r2t2;
 
     // A stream is a fresh session-level result. The dispatcher has already
     // cleared its snapshot; clearing here too keeps the family's own state
@@ -830,8 +882,9 @@ transcribe_status r2t2_stream_feed(transcribe_session *       ctx,
     const transcribe_status status = drain_chunks(cc, /*final_flush=*/false, update);
     // Even on failure: the samples were received, and a cursor pair left equal
     // over a non-empty buffer is exactly what let the fast path drop speech.
-    sync_session_cursors(cc, n_samples);
+    sync_session_cursors(cc);
     if (status != TRANSCRIBE_OK) {
+        release_r2t2_stream_gpu(cc);
         return status;
     }
 
@@ -849,11 +902,24 @@ transcribe_status r2t2_stream_finalize(transcribe_session * ctx, transcribe_stre
         return TRANSCRIBE_ERR_NOT_IMPLEMENTED;
     }
 
-    struct GpuReleaseGuard {
+    struct FinalizeCleanupGuard {
         QwenAsrSession * cc;
 
-        ~GpuReleaseGuard() { release_r2t2_stream_gpu(cc); }
-    } gpu_guard{ cc };
+        ~FinalizeCleanupGuard() {
+            release_r2t2_stream_gpu(cc);
+            // Free large per-stream host working buffers even on error/abort
+            // while keeping scalar cursors and published session results intact.
+            R2T2StreamState & s = cc->r2t2;
+            s.buffer.clear();
+            s.buffer.shrink_to_fit();
+            s.audio_accum.clear();
+            s.audio_accum.shrink_to_fit();
+            s.enc_cache.clear();
+            s.mel_stream.clear();
+            s.draft_tail.clear();
+            s.draft_tail.shrink_to_fit();
+        }
+    } cleanup_guard{ cc };
 
     R2T2StreamState & st = cc->r2t2;
 
@@ -861,7 +927,7 @@ transcribe_status r2t2_stream_finalize(transcribe_session * ctx, transcribe_stre
     // would drop the tail of every utterance whose length is not a whole
     // number of chunks, which is nearly all of them.
     const transcribe_status status = drain_chunks(cc, /*final_flush=*/true, update);
-    sync_session_cursors(cc, 0);
+    sync_session_cursors(cc);
     if (status != TRANSCRIBE_OK) {
         return status;
     }
@@ -891,16 +957,6 @@ transcribe_status r2t2_stream_finalize(transcribe_session * ctx, transcribe_stre
             cc->stream_family_committed_bytes);
 
     fill_update(cc, update, /*changed=*/false, /*is_final=*/true);
-
-    // Free large per-stream host working buffers while keeping scalar cursors
-    // and published session results intact.
-    st.buffer.clear();
-    st.buffer.shrink_to_fit();
-    st.audio_accum.clear();
-    st.audio_accum.shrink_to_fit();
-    st.enc_cache.clear();
-    st.mel_stream.clear();
-    st.draft_tail.clear();
     return TRANSCRIBE_OK;
 }
 

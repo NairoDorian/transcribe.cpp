@@ -17,7 +17,7 @@ foreach(f IN LISTS lint_files)
         continue()
     endif()
     file(READ "${f}" content)
-    foreach(fn ggml_backend_free ggml_backend_buffer_free ggml_backend_sched_free)
+    foreach(fn ggml_backend_free ggml_backend_buffer_free ggml_backend_sched_free ggml_backend_event_free)
         if(content MATCHES "${fn}[ \t]*\\(")
             string(APPEND violations "  ${f}: ${fn}(\n")
         endif()
@@ -28,7 +28,7 @@ if(violations)
     message(FATAL_ERROR
         "raw ggml teardown calls in library code — use the no-throw "
         "wrappers transcribe::safe_backend_free / safe_buffer_free / "
-        "safe_sched_free from transcribe-backend.h instead:\n${violations}")
+        "safe_sched_free / safe_event_free from transcribe-backend.h instead:\n${violations}")
 endif()
 
 message(STATUS "lint_teardown: no raw ggml teardown calls in ${SRC_DIR}")

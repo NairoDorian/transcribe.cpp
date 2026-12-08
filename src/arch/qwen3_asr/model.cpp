@@ -650,7 +650,8 @@ transcribe_status prepare_language_constraint(const transcribe::Tokenizer & tok,
                                               int                           vocab,
                                               const transcribe_run_params * params,
                                               LanguageConstraint &          lc) {
-    if (params == nullptr || (params->language != nullptr && params->language[0] != '\0') ||
+    if (params == nullptr ||
+        (params->language != nullptr && params->language[0] != '\0' && std::strcmp(params->language, "auto") != 0) ||
         params->n_allowed_languages <= 0 || params->allowed_languages == nullptr) {
         lc = LanguageConstraint{};
         return TRANSCRIBE_OK;
@@ -1228,12 +1229,62 @@ transcribe_status run_decode_pass(transcribe_session *          session,
             transcribe::pick_decode_budget(transcribe::predict_transcript_tokens(T_enc, cm->limits.ms_per_audio_token),
                                            k_gen_reserve, T_prompt, ceiling);
 
+    // Resolve speculative-decode draft length BEFORE sizing the KV cache so
+    // want_n_ctx includes the verify-graph headroom (T_prompt + max_new +
+    // k_drafts) and does not drop speculation near power-of-two boundaries.
+    constexpr int QWEN3_ASR_SPEC_K_MAX       = 16;
+    constexpr int QWEN3_ASR_SPEC_K_SEED_MAX  = 8;  // T_verify = k_drafts + 1 <= 8 stays in MMVQ
+    constexpr int QWEN3_ASR_SPEC_K_PRIOR_DEF = 5;  // largest cheap k that stays byte-identical
+    int           k_drafts                   = 0;
+    bool          spec_explicit_zero         = false;
+    if (params != nullptr &&
+        params->struct_size >= offsetof(transcribe_run_params, spec_k_drafts) + sizeof(params->spec_k_drafts)) {
+        const int requested = params->spec_k_drafts;
+        if (requested == 0) {
+            k_drafts           = 0;
+            spec_explicit_zero = true;
+        } else if (requested > 0) {
+            k_drafts = std::min(requested, QWEN3_ASR_SPEC_K_MAX);
+        }
+        // requested == -1 keeps the family default; requested < -1 falls
+        // through to the family default (matches the silent-ignore semantics).
+    }
+
+    // External seed (streaming): seed[0] is the prefill token, so only
+    // seed[1..size-1] (size - 1 tokens) are draft columns. Cap k_drafts to
+    // QWEN3_ASR_SPEC_K_SEED_MAX - 1 (= 7) so T_verify = k_drafts + 1 <= 8
+    // stays in MMVQ.
+    const int seed_drafts =
+        (draft_seed != nullptr && draft_seed->size() > 1) ? static_cast<int>(draft_seed->size()) - 1 : 0;
+    const bool seeded = seed_drafts > 0;
+    if (seeded) {
+        k_drafts = std::min(seed_drafts, QWEN3_ASR_SPEC_K_SEED_MAX - 1);
+    }
+
+    // Prior-transcript drafting (experimental, TRANSCRIBE_SPEC_PRIOR_TEXT):
+    // never overrides explicit spec_k_drafts == 0 or streaming (kv_reuse).
+    std::vector<int32_t> prior_ids;
+    if (!spec_explicit_zero && !kv_reuse) {
+        if (const std::string pt = transcribe::env::utf8("TRANSCRIBE_SPEC_PRIOR_TEXT"); !pt.empty()) {
+            if (cm->tok.encode(pt, prior_ids) != TRANSCRIBE_OK) {
+                prior_ids.clear();
+            }
+            const int32_t n_vocab = cm->hparams.dec_vocab_size;
+            prior_ids.erase(std::remove_if(prior_ids.begin(), prior_ids.end(),
+                                           [n_vocab](int32_t id) { return id < 0 || id >= n_vocab; }),
+                            prior_ids.end());
+            if (!prior_ids.empty() && k_drafts == 0) {
+                k_drafts = QWEN3_ASR_SPEC_K_PRIOR_DEF;
+            }
+        }
+    }
+
     // KV cache init (grow-to-fit, clamped to the context ceiling). Size to
-    // hold prompt + decode budget, rounded up to a power of two (the step
-    // graph's flash-attn path wants pow2 attention width). A pre-allocated
-    // smaller cache is freed and re-allocated.
+    // hold prompt + decode budget + speculative draft slack, rounded up to a
+    // power of two (the step graph's flash-attn path wants pow2 attention
+    // width). A pre-allocated smaller cache is freed and re-allocated.
     int want_n_ctx = 1024;
-    while (want_n_ctx < T_prompt + max_new) {
+    while (want_n_ctx < T_prompt + max_new + k_drafts) {
         want_n_ctx *= 2;
     }
     if (want_n_ctx > ceiling) {
@@ -1286,8 +1337,11 @@ transcribe_status run_decode_pass(transcribe_session *          session,
     // dumps_on is on the list because a continuation carries only the prompt's
     // tail: the dump tensors would be shaped and named for a whole prefill
     // while holding a slice of one, which is worse than no dump at all.
+    const bool prefix_matches =
+        prefix_len == static_cast<int>(cc->kv_prefix_ids.size()) &&
+        std::equal(prompt_ids.begin(), prompt_ids.begin() + prefix_len, cc->kv_prefix_ids.begin());
     if (kv_reuse && !transcribe::env::flag("TRANSCRIBE_R2T2_NO_KV_REUSE") && cache_hit && cached_tokens > 0 &&
-        !kv_realloc && !transcribe::debug::enabled()) {
+        !kv_realloc && prefix_matches && !transcribe::debug::enabled()) {
         // At least one audio row has to remain: the graph's audio block is an
         // input tensor and a zero-row block is not a shape it can carry. That
         // also keeps the boundary strictly inside the prompt.
@@ -1299,6 +1353,7 @@ transcribe_status run_decode_pass(transcribe_session *          session,
 
     if (cc->kv_cache.ctx != nullptr && cc->kv_cache.n_ctx < want_n_ctx) {
         cc->kv_cache.free();
+        cc->kv_prefix_ids.clear();
     }
     if (cc->kv_cache.ctx == nullptr) {
         ggml_type kv_type = GGML_TYPE_F16;
@@ -1328,6 +1383,7 @@ transcribe_status run_decode_pass(transcribe_session *          session,
         // window, with the host waiting on it.
         cc->kv_cache.n    = 0;
         cc->kv_cache.head = 0;
+        cc->kv_prefix_ids.clear();
     }
 
     // Free GPU buffers (scheduler galloc + KV cache) after each transcription to
@@ -1337,6 +1393,7 @@ transcribe_status run_decode_pass(transcribe_session *          session,
     // next run() rather than growing the cache (GPU memory leak on Windows).
     auto cleanup_gpu = [&]() {
         cc->kv_cache.free();
+        cc->kv_prefix_ids.clear();
         if (cc->sched != nullptr) {
             safe_sched_free(cc->sched);
             cc->sched = nullptr;
@@ -1437,6 +1494,7 @@ transcribe_status run_decode_pass(transcribe_session *          session,
 
     cc->kv_cache.n    = T_prompt;
     cc->kv_cache.head = T_prompt;
+    cc->kv_prefix_ids.assign(prompt_ids.begin(), prompt_ids.begin() + prefix_len);
 
     // Dump dec.* intermediates.
     try_dump("dec.token_emb", pb.dumps.token_emb, "dec.token_emb");
@@ -1498,81 +1556,6 @@ transcribe_status run_decode_pass(transcribe_session *          session,
     // Step loop.
     const int32_t eos_id   = cm->hparams.eos_token_id;
     int           cur_past = T_prompt;
-
-    // params->spec_k_drafts: -1 = family default (=0, disabled), 0 =
-    // disabled, 1..QWEN3_ASR_SPEC_K_MAX = explicit draft length for the
-    // 1-gram-lookup speculative decode below. Greedy acceptance commits only
-    // tokens the verify pass itself predicted, so drafting adds no
-    // approximation — but see the numerics note on the loop for why that is
-    // still not byte-equality with k=0. It defaults OFF: measured on short
-    // clips the
-    // 1-gram acceptance (~1.1 tokens/verify) does not amortize the verify
-    // pass, which costs ~1.5x a single step on CPU (T=2 leaves the matvec
-    // fast path) and break-even on CUDA. Worth re-testing per workload via
-    // --spec-k-drafts; repetitive long-form dictation accepts more.
-    //
-    // Draft length and kernels (CUDA, RTX 4070, R2T2 1.7B): verify columns
-    // T = k+1 <= 8 run the MMVQ kernel, whose per-column math is the same as
-    // the T = 1 step, so the output stays byte-identical to k = 0; its cost
-    // grows ~0.6 ms per extra column. T >= 9 switches to MMQ (tensor cores),
-    // which verifies 16 columns for less than MMVQ does 8 but rounds
-    // differently, so a near-tie argmax can flip. Measured with a parakeet
-    // prior: k=5 1.84x decode (identical), k=15 2.38x (not byte-identical).
-    constexpr int QWEN3_ASR_SPEC_K_MAX       = 16;
-    constexpr int QWEN3_ASR_SPEC_K_SEED_MAX  = 8;  // streaming seed: unchanged
-    constexpr int QWEN3_ASR_SPEC_K_PRIOR_DEF = 5;  // largest cheap k that stays byte-identical
-    int           k_drafts                   = 0;
-    if (params != nullptr &&
-        params->struct_size >= offsetof(transcribe_run_params, spec_k_drafts) + sizeof(params->spec_k_drafts)) {
-        const int requested = params->spec_k_drafts;
-        if (requested == 0) {
-            k_drafts = 0;
-        } else if (requested > 0) {
-            k_drafts = std::min(requested, QWEN3_ASR_SPEC_K_MAX);
-        }
-        // requested == -1 keeps the family default; requested < -1 falls
-        // through to the family default (matches the silent-ignore semantics).
-    }
-
-    // External seed (streaming): a caller-supplied guess at this pass's first
-    // tokens. It sets the draft length itself, because the verify graph needs
-    // one column per seeded token, and it takes precedence over the run params
-    // — a caller that computed a seed has evidence the 1-gram lookup cannot
-    // match, and the seed costs nothing when it misses (its columns ride along
-    // with the mandatory one).
-    //
-    // The seed is indexed by generation position: seed[0] is a guess at the
-    // token the PREFILL just produced (so it is not a draft column — the
-    // mandatory column already carries it), seed[1] a guess at the token the
-    // first column predicts, and so on. The loop keeps that index moving as it
-    // commits, so a seed longer than one run keeps aiming at the right position
-    // in later runs instead of restarting at the prompt boundary.
-    const bool seeded = draft_seed != nullptr && !draft_seed->empty();
-    if (seeded) {
-        k_drafts = std::min(static_cast<int>(draft_seed->size()), QWEN3_ASR_SPEC_K_SEED_MAX);
-    }
-
-    // Prior-transcript drafting (experimental, TRANSCRIBE_SPEC_PRIOR_TEXT): a
-    // transcript of the same audio from another model (e.g. parakeet in a
-    // multi-STT setup) is tokenized once and used as a draft corpus aligned by
-    // a moving cursor. Same exact-greedy acceptance as the 1-gram lookup — a
-    // token is committed only when this model's own argmax produced it — so
-    // the prior can only change speed, never which tokens can be emitted
-    // (numerics caveat of the verify graph below still applies).
-    std::vector<int32_t> prior_ids;
-    if (const std::string pt = transcribe::env::utf8("TRANSCRIBE_SPEC_PRIOR_TEXT"); !pt.empty()) {
-        if (cm->tok.encode(pt, prior_ids) != TRANSCRIBE_OK) {
-            prior_ids.clear();
-        }
-        // Never feed an id the embedding table does not have.
-        const int32_t n_vocab = cm->hparams.dec_vocab_size;
-        prior_ids.erase(std::remove_if(prior_ids.begin(), prior_ids.end(),
-                                       [n_vocab](int32_t id) { return id < 0 || id >= n_vocab; }),
-                        prior_ids.end());
-        if (!prior_ids.empty() && k_drafts == 0) {
-            k_drafts = QWEN3_ASR_SPEC_K_PRIOR_DEF;
-        }
-    }
 
     // Build the step graph ONCE and reuse every step, sized for the actual
     // workload (T_prompt written + up to max_new generated). Metal's flash-attn
@@ -1673,6 +1656,11 @@ transcribe_status run_decode_pass(transcribe_session *          session,
         };
         int launched = 0;
         for (int i = 0; next_tok != eos_id && budget_ok(i); ++i) {
+            if (cc->poll_abort()) {
+                pipe.drain();
+                cleanup_gpu();
+                return TRANSCRIBE_ERR_ABORTED;
+            }
             const int64_t t_set0 = ggml_time_us();
             while (launched <= i + transcribe::causal_lm::StepPipeline::kAhead && budget_ok(launched)) {
                 if (pipe.launch(cc->sched, sb.graph, sb.out, launched, p0 + launched) != TRANSCRIBE_OK) {
@@ -1689,8 +1677,8 @@ transcribe_status run_decode_pass(transcribe_session *          session,
             next_tok = pipe.wait(i);
             generated_ids.push_back(next_tok);
             cur_past += 1;
-            cc->kv_cache.n    = cur_past + 1;
-            cc->kv_cache.head = cur_past + 1;
+            cc->kv_cache.n    = cur_past;
+            cc->kv_cache.head = cur_past;
             t_step_get_us += ggml_time_us() - t_comp1;
             if (next_tok != eos_id &&
                 transcribe::stop_on_repetition(generated_ids, "qwen3_asr decode",
@@ -1702,6 +1690,10 @@ transcribe_status run_decode_pass(transcribe_session *          session,
         pipe.drain();  // waits for a step launched past the stop
     } else if (k_drafts == 0) {
         while (next_tok != eos_id && static_cast<int32_t>(generated_ids.size()) < max_new && cur_past + 1 <= max_n_kv) {
+            if (cc->poll_abort()) {
+                cleanup_gpu();
+                return TRANSCRIBE_ERR_ABORTED;
+            }
             const int64_t t_set0 = ggml_time_us();
 
             ggml_backend_tensor_set(sb.input_id_in, &next_tok, 0, sizeof(int32_t));
@@ -1745,8 +1737,8 @@ transcribe_status run_decode_pass(transcribe_session *          session,
             next_tok = argmax_tok;
             generated_ids.push_back(next_tok);
             cur_past += 1;
-            cc->kv_cache.n    = cur_past + 1;
-            cc->kv_cache.head = cur_past + 1;
+            cc->kv_cache.n    = cur_past;
+            cc->kv_cache.head = cur_past;
             t_step_get_us += ggml_time_us() - t_comp1;
             if (next_tok != eos_id &&
                 transcribe::stop_on_repetition(generated_ids, "qwen3_asr decode",
@@ -1812,11 +1804,14 @@ transcribe_status run_decode_pass(transcribe_session *          session,
         // committed token's aligned position. The lookup only searches a short
         // window ahead so one divergent token cannot jump the alignment far.
         int                      prior_cursor = 0;
-        int                      prior_hits   = 0;
         constexpr int            kPriorWindow = 24;
 
         while (next_tok != eos_id && static_cast<int32_t>(generated_ids.size()) < max_new &&
                cur_past + T_verify <= max_n_kv) {
+            if (cc->poll_abort()) {
+                cleanup_gpu();
+                return TRANSCRIBE_ERR_ABORTED;
+            }
             const int64_t t_set0 = ggml_time_us();
 
             const auto it           = last_pos_by_tok.find(next_tok);
@@ -1938,10 +1933,9 @@ transcribe_status run_decode_pass(transcribe_session *          session,
             seed_pos += n_commit;
             if (prior_origin >= 0) {
                 prior_cursor = prior_origin + n_commit;
-                prior_hits += n_commit - 1;
             }
-            cc->kv_cache.n    = cur_past + 1;
-            cc->kv_cache.head = cur_past + 1;
+            cc->kv_cache.n    = cur_past;
+            cc->kv_cache.head = cur_past;
             t_step_get_us += ggml_time_us() - t_comp1;
             if (next_tok != eos_id &&
                 transcribe::stop_on_repetition(generated_ids, "qwen3_asr decode",
@@ -2082,10 +2076,6 @@ transcribe_status run(transcribe_session *          session,
         lang_prefix_ptr = &cc->lang_constraint.probe_ids;
     }
 
-    // Free GPU buffers (scheduler galloc + KV cache) after the run to prevent
-    // memory accumulation across repeated calls. The session persists across
-    // calls (e.g. Multi-STT extra models with multi_stt_keep_extra_models_loaded),
-    // so releasing here lets CUDA's caching allocator reuse freed blocks on the
     // Release oversized KV caches (> 2048 context) after long-clip runs so a
     // Multi-STT session stays bounded in VRAM, while keeping normal dictation
     // caches (<= 2048) warm across repeated calls (avoids Vulkan/CUDA KV
@@ -2096,6 +2086,7 @@ transcribe_status run(transcribe_session *          session,
         ~GpuGuard() {
             if (cc->kv_cache.n_ctx > 2048) {
                 cc->kv_cache.free();
+                cc->kv_prefix_ids.clear();
             }
         }
     } gpu_guard{ cc };
@@ -2276,12 +2267,31 @@ transcribe_status encode_all_batched(QwenAsrSession *                  cc,
         return TRANSCRIBE_OK;  // caller emits per-row errors
     }
 
+    // Check whether any valid utterance has fewer tokens than T_pad_max so
+    // the batched encoder allocates its padding mask even when T_pad_max fits
+    // within a single attention window (or windowing is disabled).
+    int  per_chunk_aftercnn = 0;
+    bool any_padded         = false;
+    for (int b = 0; b < n; ++b) {
+        if (valid[b]) {
+            per_chunk_aftercnn = timings[b].per_chunk_aftercnn;
+            break;
+        }
+    }
+    const int T_pad_max_expected = n_chunks_max * per_chunk_aftercnn;
+    for (int b = 0; b < n; ++b) {
+        if (valid[b] && T_enc_out[b] < T_pad_max_expected) {
+            any_padded = true;
+            break;
+        }
+    }
+
     // Build batched encoder graph.
     if (const transcribe_status st = reset_compute_ctx(cc, 16); st != TRANSCRIBE_OK) {
         return st;
     }
-    EncoderBuildBatched eb =
-        build_encoder_graph_batched(cc->compute_ctx, cm->weights, cm->hparams, n_chunks_max, n, cc->encoder_use_flash);
+    EncoderBuildBatched eb = build_encoder_graph_batched(cc->compute_ctx, cm->weights, cm->hparams, n_chunks_max, n,
+                                                         cc->encoder_use_flash, any_padded);
     if (eb.graph == nullptr || eb.out == nullptr) {
         return TRANSCRIBE_ERR_GGUF;
     }
@@ -2339,11 +2349,12 @@ transcribe_status encode_all_batched(QwenAsrSession *                  cc,
     // n_window_infer-sized blocks and isolates each utterance's unused chunk
     // slots. Null when the whole batch fits in one window.
     if (eb.mask_in != nullptr) {
-        const size_t             slab = static_cast<size_t>(T_pad_max) * static_cast<size_t>(T_pad_max);
+        const size_t             slab  = static_cast<size_t>(T_pad_max) * static_cast<size_t>(T_pad_max);
+        const int                win_t = encoder_window_attention_enabled() ? eb.window_tokens : T_pad_max;
         std::vector<ggml_fp16_t> masks(slab * static_cast<size_t>(n));
         for (int b = 0; b < n; ++b) {
-            fill_encoder_window_mask(masks.data() + static_cast<size_t>(b) * slab, T_pad_max, T_pad_max,
-                                     eb.window_tokens, T_enc_out[b]);
+            fill_encoder_window_mask(masks.data() + static_cast<size_t>(b) * slab, T_pad_max, T_pad_max, win_t,
+                                     T_enc_out[b]);
         }
         ggml_backend_tensor_set(eb.mask_in, masks.data(), 0, masks.size() * sizeof(ggml_fp16_t));
     }
@@ -2692,6 +2703,18 @@ transcribe_status run_batch(transcribe_session *          session,
     if (max_n_kv > ceiling) {
         max_n_kv = ceiling;
     }
+
+    // Release the batched KV cache on exit so large multi-slab buffers do not
+    // stay pinned in VRAM after run_batch completes or fails.
+    struct BatchKvGuard {
+        QwenAsrSession * cc;
+
+        ~BatchKvGuard() {
+            cc->kv_cache_batch.free();
+            cc->kv_batch_cap   = 0;
+            cc->kv_batch_n_ctx = 0;
+        }
+    } batch_kv_guard{ cc };
 
     // Allocate / reuse the batched KV cache (n_ctx == max_n_kv, n slabs).
     ggml_type kv_type = (cc->kv_type == TRANSCRIBE_KV_TYPE_F32) ? GGML_TYPE_F32 : GGML_TYPE_F16;

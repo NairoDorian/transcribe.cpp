@@ -13,40 +13,96 @@
 namespace transcribe::r2t2 {
 namespace {
 
+// Strict UTF-8 decoder (RFC 3629): rejects overlong sequences, UTF-16
+// surrogates (U+D800..U+DFFF), and code points > U+10FFFF. On invalid input,
+// advances by the maximal subpart of an ill-formed subsequence (Unicode
+// Standard, Best Practices for Using U+FFFD) and emits U+FFFD.
+struct Utf8Step {
+    uint32_t codepoint = 0xFFFD;
+    size_t   consumed  = 1;
+    bool     valid     = false;
+};
+
+Utf8Step decode_utf8_one(const std::string & text, size_t i) {
+    const auto   b0        = static_cast<unsigned char>(text[i]);
+    const size_t remaining = text.size() - i;
+    if (b0 < 0x80) {
+        return { b0, 1, true };
+    }
+    if (b0 >= 0xC2 && b0 <= 0xDF) {
+        if (remaining >= 2) {
+            const auto b1 = static_cast<unsigned char>(text[i + 1]);
+            if (b1 >= 0x80 && b1 <= 0xBF) {
+                return { (static_cast<uint32_t>(b0 & 0x1F) << 6) | static_cast<uint32_t>(b1 & 0x3F), 2, true };
+            }
+        }
+        return { 0xFFFD, 1, false };
+    }
+    if (b0 >= 0xE0 && b0 <= 0xEF) {
+        const unsigned char min_b1 = (b0 == 0xE0) ? 0xA0 : 0x80;
+        const unsigned char max_b1 = (b0 == 0xED) ? 0x9F : 0xBF;
+        if (remaining >= 2) {
+            const auto b1 = static_cast<unsigned char>(text[i + 1]);
+            if (b1 >= min_b1 && b1 <= max_b1) {
+                if (remaining >= 3) {
+                    const auto b2 = static_cast<unsigned char>(text[i + 2]);
+                    if (b2 >= 0x80 && b2 <= 0xBF) {
+                        const uint32_t cp = (static_cast<uint32_t>(b0 & 0x0F) << 12) |
+                                            (static_cast<uint32_t>(b1 & 0x3F) << 6) | static_cast<uint32_t>(b2 & 0x3F);
+                        return { cp, 3, true };
+                    }
+                }
+                return { 0xFFFD, 2, false };
+            }
+        }
+        return { 0xFFFD, 1, false };
+    }
+    if (b0 >= 0xF0 && b0 <= 0xF4) {
+        const unsigned char min_b1 = (b0 == 0xF0) ? 0x90 : 0x80;
+        const unsigned char max_b1 = (b0 == 0xF4) ? 0x8F : 0xBF;
+        if (remaining >= 2) {
+            const auto b1 = static_cast<unsigned char>(text[i + 1]);
+            if (b1 >= min_b1 && b1 <= max_b1) {
+                if (remaining >= 3) {
+                    const auto b2 = static_cast<unsigned char>(text[i + 2]);
+                    if (b2 >= 0x80 && b2 <= 0xBF) {
+                        if (remaining >= 4) {
+                            const auto b3 = static_cast<unsigned char>(text[i + 3]);
+                            if (b3 >= 0x80 && b3 <= 0xBF) {
+                                const uint32_t cp = (static_cast<uint32_t>(b0 & 0x07) << 18) |
+                                                    (static_cast<uint32_t>(b1 & 0x3F) << 12) |
+                                                    (static_cast<uint32_t>(b2 & 0x3F) << 6) |
+                                                    static_cast<uint32_t>(b3 & 0x3F);
+                                return { cp, 4, true };
+                            }
+                        }
+                        return { 0xFFFD, 3, false };
+                    }
+                }
+                return { 0xFFFD, 2, false };
+            }
+        }
+        return { 0xFFFD, 1, false };
+    }
+    return { 0xFFFD, 1, false };
+}
+
 std::vector<uint32_t> utf8_to_codepoints(const std::string & text) {
     std::vector<uint32_t> out;
     out.reserve(text.size());
     size_t i = 0;
     while (i < text.size()) {
-        const auto byte = static_cast<unsigned char>(text[i]);
-        if (byte < 0x80) {
-            out.push_back(byte);
-            i += 1;
-        } else if ((byte >> 5) == 0x6 && i + 1 < text.size() && (static_cast<unsigned char>(text[i + 1]) >> 6) == 0x2) {
-            out.push_back(((byte & 0x1F) << 6) | (static_cast<unsigned char>(text[i + 1]) & 0x3F));
-            i += 2;
-        } else if ((byte >> 4) == 0xE && i + 2 < text.size() && (static_cast<unsigned char>(text[i + 1]) >> 6) == 0x2 &&
-                   (static_cast<unsigned char>(text[i + 2]) >> 6) == 0x2) {
-            out.push_back(((byte & 0x0F) << 12) | ((static_cast<unsigned char>(text[i + 1]) & 0x3F) << 6) |
-                          (static_cast<unsigned char>(text[i + 2]) & 0x3F));
-            i += 3;
-        } else if ((byte >> 3) == 0x1E && i + 3 < text.size() &&
-                   (static_cast<unsigned char>(text[i + 1]) >> 6) == 0x2 &&
-                   (static_cast<unsigned char>(text[i + 2]) >> 6) == 0x2 &&
-                   (static_cast<unsigned char>(text[i + 3]) >> 6) == 0x2) {
-            out.push_back(((byte & 0x07) << 18) | ((static_cast<unsigned char>(text[i + 1]) & 0x3F) << 12) |
-                          ((static_cast<unsigned char>(text[i + 2]) & 0x3F) << 6) |
-                          (static_cast<unsigned char>(text[i + 3]) & 0x3F));
-            i += 4;
-        } else {
-            out.push_back(0xFFFD);
-            i += 1;
-        }
+        const Utf8Step step = decode_utf8_one(text, i);
+        out.push_back(step.codepoint);
+        i += step.consumed;
     }
     return out;
 }
 
 void append_utf8(std::string & out, uint32_t codepoint) {
+    if (codepoint > 0x10FFFF || (codepoint >= 0xD800 && codepoint <= 0xDFFF)) {
+        codepoint = 0xFFFD;
+    }
     if (codepoint < 0x80) {
         out.push_back(static_cast<char>(codepoint));
     } else if (codepoint < 0x800) {
@@ -215,30 +271,30 @@ std::vector<uint32_t> fix_char_repeats(const std::vector<uint32_t> & s, int thre
 }
 
 std::vector<uint32_t> fix_pattern_repeats(const std::vector<uint32_t> & s, int threshold, int max_len) {
+    if (threshold <= 1 || max_len <= 0) {
+        return s;
+    }
     const size_t n                = s.size();
     const size_t min_repeat_chars = static_cast<size_t>(threshold) * 2;
     if (n < min_repeat_chars) {
         return s;
     }
     std::vector<uint32_t> result;
-    size_t                i         = 0;
-    bool                  exhausted = false;
+    result.reserve(n);
+    size_t i = 0;
     while (i + min_repeat_chars <= n) {
         bool found = false;
         for (int k = 1; k <= max_len; ++k) {
             const size_t pattern_length = static_cast<size_t>(k);
-            if (i + static_cast<size_t>(k) * static_cast<size_t>(threshold) > n) {
+            if (i + pattern_length * static_cast<size_t>(threshold) > n) {
                 break;
             }
             const auto pattern_begin = s.begin() + static_cast<std::ptrdiff_t>(i);
-            const auto pattern =
-                std::vector<uint32_t>(pattern_begin, pattern_begin + static_cast<std::ptrdiff_t>(pattern_length));
-            bool valid = true;
+            const auto pattern_end   = pattern_begin + static_cast<std::ptrdiff_t>(pattern_length);
+            bool       valid         = true;
             for (int rep = 1; rep < threshold; ++rep) {
                 const size_t start_idx = i + static_cast<size_t>(rep) * pattern_length;
-                if (std::vector<uint32_t>(s.begin() + static_cast<std::ptrdiff_t>(start_idx),
-                                          s.begin() + static_cast<std::ptrdiff_t>(start_idx + pattern_length)) !=
-                    pattern) {
+                if (!std::equal(pattern_begin, pattern_end, s.begin() + static_cast<std::ptrdiff_t>(start_idx))) {
                     valid = false;
                     break;
                 }
@@ -246,30 +302,22 @@ std::vector<uint32_t> fix_pattern_repeats(const std::vector<uint32_t> & s, int t
             if (valid) {
                 size_t end_index = i + pattern_length * static_cast<size_t>(threshold);
                 while (end_index + pattern_length <= n &&
-                       std::vector<uint32_t>(s.begin() + static_cast<std::ptrdiff_t>(end_index),
-                                             s.begin() + static_cast<std::ptrdiff_t>(end_index + pattern_length)) ==
-                           pattern) {
+                       std::equal(pattern_begin, pattern_end, s.begin() + static_cast<std::ptrdiff_t>(end_index))) {
                     end_index += pattern_length;
                 }
-                result.insert(result.end(), pattern.begin(), pattern.end());
-                const auto rest = fix_pattern_repeats(
-                    std::vector<uint32_t>(s.begin() + static_cast<std::ptrdiff_t>(end_index), s.end()), threshold,
-                    max_len);
-                result.insert(result.end(), rest.begin(), rest.end());
-                i     = n;
+                result.insert(result.end(), pattern_begin, pattern_end);
+                i     = end_index;
                 found = true;
                 break;
             }
         }
-        if (found) {
-            exhausted = true;
-            break;
+        if (!found) {
+            result.push_back(s[i]);
+            ++i;
         }
-        result.push_back(s[i]);
-        ++i;
     }
-    if (!exhausted && i <= n) {
-        result.insert(result.end(), s.begin() + static_cast<std::ptrdiff_t>(std::min(i, n)), s.end());
+    if (i < n) {
+        result.insert(result.end(), s.begin() + static_cast<std::ptrdiff_t>(i), s.end());
     }
     return result;
 }
@@ -373,38 +421,13 @@ std::string sanitize_utf8_lossy(const std::string & text) {
     out.reserve(text.size() + 16);
     size_t i = 0;
     while (i < text.size()) {
-        const auto   byte      = static_cast<unsigned char>(text[i]);
-        const size_t remaining = text.size() - i;
-        if (byte < 0x80) {
-            out.push_back(text[i]);
-            i += 1;
-            continue;
-        }
-        size_t expected = 0;
-        if ((byte >> 5) == 0x6) {
-            expected = 2;
-        } else if ((byte >> 4) == 0xE) {
-            expected = 3;
-        } else if ((byte >> 3) == 0x1E) {
-            expected = 4;
-        }
-        bool valid = false;
-        if (expected != 0 && remaining >= expected) {
-            valid = true;
-            for (size_t j = 1; j < expected; ++j) {
-                if ((static_cast<unsigned char>(text[i + j]) >> 6) != 0x2) {
-                    valid = false;
-                    break;
-                }
-            }
-        }
-        if (valid) {
-            out.append(text, i, expected);
-            i += expected;
+        const Utf8Step step = decode_utf8_one(text, i);
+        if (step.valid) {
+            out.append(text, i, step.consumed);
         } else {
             out.append(kReplacementChar);
-            i += 1;
         }
+        i += step.consumed;
     }
     return out;
 }
@@ -620,10 +643,9 @@ std::string utf8_slice_from_codepoint(const std::string & text, std::size_t star
 }
 
 bool ends_with_rollback_punctuation(const std::string & trimmed_text) {
-    static constexpr std::array<uint32_t, 12> kPunct = {
-        0xFF0C, 0x3002, 0xFF01, 0xFF1F, 0x3001, 0xFF1B, 0xFF1A, ',', '.', '!', '?',
+    static constexpr std::array<uint32_t, 13> kPunct = {
+        0xFF0C, 0x3002, 0xFF01, 0xFF1F, 0x3001, 0xFF1B, 0xFF1A, ',', '.', '!', '?', ':', ';',
     };
-    // The reference list also covers ':' and ';'.
     const auto codepoints = utf8_to_codepoints(trimmed_text);
     if (codepoints.empty()) {
         return false;
@@ -634,7 +656,7 @@ bool ends_with_rollback_punctuation(const std::string & trimmed_text) {
             return true;
         }
     }
-    return last == ':' || last == ';';
+    return false;
 }
 
 }  // namespace transcribe::r2t2

@@ -1186,11 +1186,35 @@ transcribe_status pack_qkv(ggml_backend_t                backend,
     int n_packed = 0;
     for (const auto & e : entries) {
         if (e.q_w == nullptr || e.k_w == nullptr || e.v_w == nullptr || e.qkv_w_out == nullptr ||
-            e.q_w->type != e.k_w->type || e.q_w->type != e.v_w->type || e.q_w->ne[0] != e.k_w->ne[0] ||
-            e.q_w->ne[0] != e.v_w->ne[0] || e.k_w->ne[1] != e.v_w->ne[1]) {
+            !ggml_is_contiguous(e.q_w) || !ggml_is_contiguous(e.k_w) || !ggml_is_contiguous(e.v_w) ||
+            e.q_w->ne[2] != 1 || e.q_w->ne[3] != 1 || e.k_w->ne[2] != 1 || e.k_w->ne[3] != 1 || e.v_w->ne[2] != 1 ||
+            e.v_w->ne[3] != 1 || e.q_w->type != e.k_w->type || e.q_w->type != e.v_w->type ||
+            e.q_w->ne[0] != e.k_w->ne[0] || e.q_w->ne[0] != e.v_w->ne[0] || e.k_w->ne[1] != e.v_w->ne[1]) {
             continue;
         }
-        *e.qkv_w_out = ggml_new_tensor_2d(out_handles.ctx, e.q_w->type, e.q_w->ne[0], e.q_w->ne[1] + 2 * e.k_w->ne[1]);
+        ggml_tensor * packed =
+            ggml_new_tensor_2d(out_handles.ctx, e.q_w->type, e.q_w->ne[0], e.q_w->ne[1] + 2 * e.k_w->ne[1]);
+        if (packed == nullptr) {
+            for (const auto & clr : entries) {
+                if (clr.qkv_w_out != nullptr) {
+                    *clr.qkv_w_out = nullptr;
+                }
+            }
+            out_handles.free();
+            return TRANSCRIBE_ERR_OOM;
+        }
+        const size_t expected_bytes = ggml_nbytes(e.q_w) + ggml_nbytes(e.k_w) + ggml_nbytes(e.v_w);
+        if (expected_bytes != ggml_nbytes(packed)) {
+            log_msg(TRANSCRIBE_LOG_LEVEL_ERROR, "%s: pack_qkv size mismatch", error_tag);
+            for (const auto & clr : entries) {
+                if (clr.qkv_w_out != nullptr) {
+                    *clr.qkv_w_out = nullptr;
+                }
+            }
+            out_handles.free();
+            return TRANSCRIBE_ERR_GGUF;
+        }
+        *e.qkv_w_out = packed;
         ++n_packed;
     }
     if (n_packed == 0) {
@@ -1204,6 +1228,7 @@ transcribe_status pack_qkv(ggml_backend_t                backend,
                 *e.qkv_w_out = nullptr;
             }
         }
+        out_handles.free();
         return TRANSCRIBE_ERR_OOM;
     }
     ggml_backend_buffer_set_usage(out_handles.buffer, GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
@@ -1219,10 +1244,6 @@ transcribe_status pack_qkv(ggml_backend_t                backend,
             ggml_backend_tensor_get(src, buf.data(), 0, n);
             ggml_backend_tensor_set(*e.qkv_w_out, buf.data(), off, n);
             off += n;
-        }
-        if (off != ggml_nbytes(*e.qkv_w_out)) {
-            log_msg(TRANSCRIBE_LOG_LEVEL_ERROR, "%s: pack_qkv size mismatch", error_tag);
-            return TRANSCRIBE_ERR_GGUF;
         }
     }
     return TRANSCRIBE_OK;
@@ -1273,18 +1294,31 @@ transcribe_status run_batched_step_loop(transcribe_session *                sess
 
     const int64_t t_step0  = ggml_time_us();
     int           n_steps  = 0;
-    bool          all_done = false;
+    bool          all_done = true;
+    for (int b = 0; b < n; ++b) {
+        if (!valid[b] || finished[b]) {
+            continue;
+        }
+        if (static_cast<int>(generated[b].size()) >= max_new || n_past[b] + 1 > max_n_kv) {
+            finished[b] = 1;
+        } else {
+            all_done = false;
+        }
+    }
     while (!all_done) {
         if (session->poll_abort()) {
             return TRANSCRIBE_ERR_ABORTED;
         }
         for (int b = 0; b < n; ++b) {
             // Finished/invalid rows keep stepping with frozen, valid inputs;
-            // their independent KV slab means the overwrite is a no-op for live
-            // rows and their output is ignored.
+            // clamp their position/KV index into [0, max_n_kv - 1] so a row
+            // that reached max_n_kv never writes past its own KV slab into
+            // row b+1 or off the end of the GPU buffer.
+            const int safe_pos =
+                (finished[b] || !valid[b]) ? std::max(0, std::min(n_past[b], max_n_kv - 1)) : n_past[b];
             ids_buf[b]   = next_tok[b];
-            pos_buf[b]   = n_past[b];
-            kvidx_buf[b] = n_past[b];
+            pos_buf[b]   = safe_pos;
+            kvidx_buf[b] = safe_pos;
         }
         ggml_backend_tensor_set(io.input_ids, ids_buf.data(), 0, ids_buf.size() * sizeof(int32_t));
         ggml_backend_tensor_set(io.positions, pos_buf.data(), 0, pos_buf.size() * sizeof(int32_t));
@@ -1441,20 +1475,14 @@ bool StepPipeline::ensure(ggml_backend_t be, int max_n_kv, int vocab_bias) {
 }
 
 void StepPipeline::drain() noexcept {
-    if (backend != nullptr) {
-        ggml_backend_synchronize(backend);
-    }
+    safe_backend_synchronize(backend);
 }
 
 void StepPipeline::free() noexcept {
-    if (backend != nullptr) {
-        ggml_backend_synchronize(backend);  // launched steps still read and write these buffers
-    }
+    safe_backend_synchronize(backend);  // launched steps still read and write these buffers
     for (ggml_backend_event_t & e : events) {
-        if (e != nullptr) {
-            ggml_backend_event_free(e);
-            e = nullptr;
-        }
+        safe_event_free(e);
+        e = nullptr;
     }
     safe_buffer_free(pin_buf);
     safe_buffer_free(dev_buf);
@@ -1498,7 +1526,12 @@ transcribe_status StepPipeline::launch(ggml_backend_sched_t sched,
     s.position = pos;
     s.kv_idx   = pos;
     s.mask_on  = ggml_fp32_to_fp16(0.0f);
-    // Queued on the step stream, so they land after step i-1 has run.
+    if (i > 0) {
+        // Device-side wait on step i-1 so backends with a separate async
+        // transfer queue (Vulkan) do not overwrite the shared position /
+        // kv_idx / mask device tensors while step i-1 is still reading them.
+        ggml_backend_event_wait(backend, events[(i - 1) % kRing]);
+    }
     ggml_backend_tensor_set_async(backend, position, &s.position, 0, sizeof(int32_t));
     ggml_backend_tensor_set_async(backend, kv_idx, &s.kv_idx, 0, sizeof(int64_t));
     if (i > 0) {

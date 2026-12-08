@@ -34,6 +34,14 @@ uint32_t number(const cJSON * obj, const char * name) {
     return static_cast<uint32_t>(v->valuedouble);
 }
 
+float positive_finite_float(const cJSON * v, const char * name) {
+    if (!cJSON_IsNumber(v) || !std::isfinite(v->valuedouble) || v->valuedouble <= 0.0 ||
+        v->valuedouble > static_cast<double>(std::numeric_limits<float>::max())) {
+        throw std::runtime_error(std::string("R2T2 invalid float: ") + name);
+    }
+    return static_cast<float>(v->valuedouble);
+}
+
 const char * str(const cJSON * v) {
     if (!cJSON_IsString(v) || !v->valuestring) {
         throw std::runtime_error("R2T2 expected JSON string");
@@ -151,7 +159,7 @@ transcribe_status prepare_r2t2_metadata(gguf_context * g) {
             u(std::string("stt.qwen3_asr.decoder.") + kv.first, number(dec, kv.second));
         }
         s("stt.qwen3_asr.decoder.hidden_act", "silu");
-        f("stt.qwen3_asr.decoder.rms_norm_eps", static_cast<float>(field(dec, "rms_norm_eps")->valuedouble));
+        f("stt.qwen3_asr.decoder.rms_norm_eps", positive_finite_float(field(dec, "rms_norm_eps"), "rms_norm_eps"));
         // Declared const because the fallback below comes from `field`, which
         // returns a const view; the direct lookup returns a mutable pointer that
         // converts to it, so one type serves both branches.
@@ -159,7 +167,7 @@ transcribe_status prepare_r2t2_metadata(gguf_context * g) {
         if (!rope) {
             rope = field(field(dec, "rope_parameters"), "rope_theta");
         }
-        f("stt.qwen3_asr.decoder.rope_theta", static_cast<float>(rope->valuedouble));
+        f("stt.qwen3_asr.decoder.rope_theta", positive_finite_float(rope, "rope_theta"));
         u("stt.qwen3_asr.decoder.rope_mrope_section_t", 24);
         u("stt.qwen3_asr.decoder.rope_mrope_section_h", 20);
         u("stt.qwen3_asr.decoder.rope_mrope_section_w", 20);
@@ -175,7 +183,7 @@ transcribe_status prepare_r2t2_metadata(gguf_context * g) {
         s("stt.variant", k_r2t2_variant);
         s("stt.frontend.type", "mel");
         u("stt.frontend.sample_rate", 16000);
-        u("stt.frontend.num_mels", 128);
+        u("stt.frontend.num_mels", number(enc, "num_mel_bins"));
         u("stt.frontend.n_fft", 400);
         u("stt.frontend.win_length", 400);
         u("stt.frontend.hop_length", 160);
@@ -200,14 +208,23 @@ transcribe_status prepare_r2t2_metadata(gguf_context * g) {
         for (uint32_t i = 0; i < vocab; ++i) {
             tokens[i] = "[PAD" + std::to_string(i) + "]";
         }
-        const auto * model = field(tok.get(), "model");
-        for (auto * item = field(model, "vocab")->child; item; item = item->next) {
-            if (!cJSON_IsNumber(item) || item->valuedouble < 0 || item->valuedouble >= vocab || !item->string) {
+        const auto * model     = field(tok.get(), "model");
+        const auto * vocab_obj = field(model, "vocab");
+        if (!cJSON_IsObject(vocab_obj)) {
+            throw std::runtime_error("R2T2 invalid vocabulary object");
+        }
+        for (auto * item = vocab_obj->child; item; item = item->next) {
+            if (!cJSON_IsNumber(item) || !std::isfinite(item->valuedouble) ||
+                std::floor(item->valuedouble) != item->valuedouble || item->valuedouble < 0 ||
+                item->valuedouble >= vocab || !item->string) {
                 throw std::runtime_error("R2T2 invalid vocabulary entry");
             }
             tokens[static_cast<size_t>(item->valuedouble)] = item->string;
         }
-        auto * added = field(tok.get(), "added_tokens");
+        const auto * added = field(tok.get(), "added_tokens");
+        if (!cJSON_IsArray(added)) {
+            throw std::runtime_error("R2T2 invalid added_tokens array");
+        }
         for (auto * item = added->child; item; item = item->next) {
             auto id = number(item, "id");
             if (id >= vocab) {
@@ -216,8 +233,12 @@ transcribe_status prepare_r2t2_metadata(gguf_context * g) {
             tokens[id] = str(field(item, "content"));
             types[id]  = 3;
         }
+        const auto * merges_arr = field(model, "merges");
+        if (!cJSON_IsArray(merges_arr)) {
+            throw std::runtime_error("R2T2 invalid BPE merges array");
+        }
         std::vector<std::string> merges;
-        for (auto * item = field(model, "merges")->child; item; item = item->next) {
+        for (auto * item = merges_arr->child; item; item = item->next) {
             if (cJSON_IsString(item)) {
                 merges.emplace_back(str(item));
             } else if (cJSON_IsArray(item) && cJSON_GetArraySize(item) == 2) {

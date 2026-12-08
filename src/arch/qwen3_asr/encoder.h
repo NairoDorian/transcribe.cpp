@@ -169,11 +169,16 @@ struct EncoderBuildBatched {
 // the single-shot encoder (same per-chunk conv, same masked attention).
 //
 // Pass use_flash=false to match the single-shot non-flash default exactly.
+// Set any_padded=true whenever any valid utterance in the batch has fewer than
+// n_chunks_max * per_chunk_aftercnn real tokens so the mask tensor is allocated
+// even when the batch fits inside one attention window (preventing real tokens
+// from attending to zero-padded trailing rows).
 EncoderBuildBatched build_encoder_graph_batched(ggml_context *         ctx,
                                                 const QwenAsrWeights & weights,
                                                 const QwenAsrHParams & hp,
                                                 int                    n_chunks_max,
                                                 int                    n_batch,
-                                                bool                   use_flash = false);
+                                                bool                   use_flash  = false,
+                                                bool                   any_padded = false);
 
 }  // namespace transcribe::qwen3_asr

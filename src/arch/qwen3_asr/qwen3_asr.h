@@ -194,7 +194,9 @@ struct EncoderPrefixCache {
 
     void clear() {
         rows.clear();
+        rows.shrink_to_fit();
         mel.clear();
+        mel.shrink_to_fit();
         n_mels = frames = tokens = 0;
         reused_tokens = encoded_tokens = 0;
     }
@@ -393,6 +395,12 @@ struct R2T2StreamState {
     // value that does not advance, which is how the append-only guarantee is
     // enforced on the shared side.
     size_t committed_bytes = 0;
+
+    // Generic prompting strings latched from run_params at stream_begin so
+    // every decode tick passes vocabulary / prompt context into
+    // encode_system_context.
+    std::vector<std::string> vocabulary_owned;
+    std::string              prompt_owned;
 };
 
 struct QwenAsrModel final : public transcribe_model {
@@ -422,6 +430,10 @@ struct QwenAsrModel final : public transcribe_model {
 
 struct QwenAsrSession final : public transcribe_session {
     transcribe::causal_lm::KvCache kv_cache;
+    // Prompt tokens [0, prefix_len) written into kv_cache by the last prefill.
+    // Checked before cross-tick kv_reuse so a change in trimmed system context
+    // never reuses KV rows from a different prefix.
+    std::vector<int32_t>           kv_prefix_ids;
 
     // Pipelined greedy steps (causal_lm::StepPipeline), kept across decode
     // passes: a streaming tick allocates nothing for it once the shape repeats.

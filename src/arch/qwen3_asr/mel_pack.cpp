@@ -12,11 +12,12 @@ void pack_mel_chunks(const float *         mel,
                      const EncoderTiming & t,
                      std::vector<float> &  out,
                      int                   frame0) {
-    const size_t per_chunk_elems = static_cast<size_t>(t.mel_per_chunk) * static_cast<size_t>(n_mels);
-    out.assign(per_chunk_elems * static_cast<size_t>(t.n_chunks), 0.0f);
-    if (mel == nullptr || n_mels <= 0 || n_mel_frames <= 0 || frame0 < 0 || t.mel_per_chunk <= 0) {
+    if (mel == nullptr || n_mels <= 0 || n_mel_frames <= 0 || frame0 < 0 || t.mel_per_chunk <= 0 || t.n_chunks <= 0) {
+        out.clear();
         return;
     }
+    const size_t per_chunk_elems = static_cast<size_t>(t.mel_per_chunk) * static_cast<size_t>(n_mels);
+    out.assign(per_chunk_elems * static_cast<size_t>(t.n_chunks), 0.0f);
 
     for (int c = 0; c < t.n_chunks; ++c) {
         const int     tail  = (c == t.n_chunks - 1) ? t.last_chunk_real_mel : t.mel_per_chunk;
@@ -66,10 +67,11 @@ void copy_mel_prefix(const float *        live,
                      int32_t              n_mels,
                      int32_t              frames,
                      std::vector<float> & dst) {
-    dst.resize(static_cast<size_t>(n_mels) * static_cast<size_t>(frames));
     if (live == nullptr || n_mels <= 0 || frames <= 0 || frames > live_frames) {
+        dst.clear();
         return;
     }
+    dst.resize(static_cast<size_t>(n_mels) * static_cast<size_t>(frames));
     for (int32_t m = 0; m < n_mels; ++m) {
         std::memcpy(dst.data() + static_cast<size_t>(m) * static_cast<size_t>(frames),
                     live + static_cast<size_t>(m) * static_cast<size_t>(live_frames),

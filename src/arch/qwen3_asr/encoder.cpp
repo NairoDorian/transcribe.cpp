@@ -71,7 +71,7 @@ void fill_encoder_window_mask(ggml_fp16_t * dst, int32_t T_kv, int32_t T_q, int3
     const ggml_fp16_t zero    = ggml_fp32_to_fp16(0.0f);
     const ggml_fp16_t neg_inf = ggml_fp32_to_fp16(-INFINITY);
 
-    valid = std::min(std::max(valid, 0), T_q);
+    valid = std::min({ std::max(valid, 0), T_q, T_kv });
     if (window_tokens <= 0) {
         window_tokens = T_q;
     }
@@ -83,12 +83,16 @@ void fill_encoder_window_mask(ggml_fp16_t * dst, int32_t T_kv, int32_t T_q, int3
         ggml_fp16_t * out = dst + static_cast<size_t>(row) * static_cast<size_t>(T_kv);
         std::fill(out, out + T_kv, neg_inf);
         if (row >= valid) {
-            out[row] = zero;
+            if (row < T_kv) {
+                out[row] = zero;
+            }
             continue;
         }
         const int32_t begin = (row / window_tokens) * window_tokens;
-        const int32_t end   = std::min(valid, begin + window_tokens);
-        std::fill(out + begin, out + end, zero);
+        const int32_t end   = std::min({ valid, begin + window_tokens, T_kv });
+        if (begin < end) {
+            std::fill(out + begin, out + end, zero);
+        }
     }
 }
 
@@ -268,9 +272,12 @@ ggml_tensor * build_enc_block(ggml_context *          ctx,
 
     // Permute to [head_dim, T, n_heads, B] for attention (heads ne[2],
     // batch ne[3] — matches flash_attn_ext / batched soft_max_ext).
+    // Only Q uses attn_input(); K and V must be materialized via ggml_cont()
+    // because Metal's kernel_flash_attn_ext_pad reads nb11 bytes per row when
+    // T % ncpsg != 0, which overreads non-contiguous permuted views.
     q = transcribe::flash::attn_input(ctx, ggml_permute(ctx, q, 0, 2, 1, 3), use_flash);
-    k = transcribe::flash::attn_input(ctx, ggml_permute(ctx, k, 0, 2, 1, 3), use_flash);
-    v = transcribe::flash::attn_input(ctx, ggml_permute(ctx, v, 0, 2, 1, 3), use_flash);
+    k = ggml_cont(ctx, ggml_permute(ctx, k, 0, 2, 1, 3));
+    v = ggml_cont(ctx, ggml_permute(ctx, v, 0, 2, 1, 3));
 
     ggml_tensor * o;
     if (use_flash) {
@@ -486,7 +493,8 @@ EncoderBuildBatched build_encoder_graph_batched(ggml_context *         ctx,
                                                 const QwenAsrHParams & hp,
                                                 int                    n_chunks_max,
                                                 int                    n_batch,
-                                                bool                   use_flash) {
+                                                bool                   use_flash,
+                                                bool                   any_padded) {
     EncoderBuildBatched eb{};
     if (ctx == nullptr || n_chunks_max <= 0 || n_batch <= 0) {
         log_msg(TRANSCRIBE_LOG_LEVEL_ERROR,
@@ -550,7 +558,9 @@ EncoderBuildBatched build_encoder_graph_batched(ggml_context *         ctx,
     if (hp.enc_n_window_infer > 0 && mel_per_chunk > 0) {
         eb.window_tokens = static_cast<int>(T_per_chunk) * (hp.enc_n_window_infer / static_cast<int>(mel_per_chunk));
     }
-    if (encoder_window_attention_enabled() && eb.window_tokens > 0 && T_pad_max > eb.window_tokens) {
+    const bool need_window_mask =
+        encoder_window_attention_enabled() && eb.window_tokens > 0 && T_pad_max > eb.window_tokens;
+    if (any_padded || need_window_mask) {
         eb.mask_in = ggml_new_tensor_4d(ctx, GGML_TYPE_F16, T_pad_max, T_pad_max, 1, B);
         if (eb.mask_in != nullptr) {
             ggml_set_name(eb.mask_in, "enc.mask.in");

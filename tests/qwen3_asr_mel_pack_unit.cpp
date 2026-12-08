@@ -241,12 +241,34 @@ void test_prefix_compare_and_copy_are_frame_wise() {
     CHECK(near(cached[static_cast<size_t>(2) * 200 + 199], cell(2, 199)));
 }
 
+void test_invalid_args_clear_without_alloc() {
+    const std::vector<float> live = make_mel(4, 100);
+    std::vector<float>       out  = { 1.0f, 2.0f };
+    EncoderTiming            bad  = timing_for(100, 100);
+    bad.n_chunks                  = -1;
+    pack_mel_chunks(live.data(), 4, 100, bad, out, 0);
+    CHECK(out.empty());
+
+    out = { 1.0f, 2.0f };
+    pack_mel_chunks(nullptr, 4, 100, timing_for(100, 100), out, 0);
+    CHECK(out.empty());
+
+    out = { 1.0f, 2.0f };
+    copy_mel_prefix(live.data(), 100, 4, -5, out);
+    CHECK(out.empty());
+
+    out = { 1.0f, 2.0f };
+    copy_mel_prefix(live.data(), 100, 4, 200, out);
+    CHECK(out.empty());
+}
+
 }  // namespace
 
 int main() {
     test_tail_packing_is_a_subblock();
     test_packed_values_match_their_coordinates();
     test_prefix_compare_and_copy_are_frame_wise();
+    test_invalid_args_clear_without_alloc();
 
     if (g_failures == 0) {
         std::printf("qwen3_asr_mel_pack: ok\n");

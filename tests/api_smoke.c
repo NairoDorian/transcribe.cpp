@@ -504,7 +504,7 @@ static void test_log_set_publication(void) {
 static void test_load_invalid(void) {
     struct transcribe_model_load_params mp;
     transcribe_model_load_params_init(&mp);
-    struct transcribe_model * m = (struct transcribe_model *) 0xdeadbeef;
+    struct transcribe_model * m = (struct transcribe_model *) (uintptr_t) 0xdeadbeef;
 
     /* NULL out_model -> INVALID_ARG. */
     CHECK(transcribe_model_load_file("ignored", &mp, NULL) == TRANSCRIBE_ERR_INVALID_ARG);
@@ -515,7 +515,7 @@ static void test_load_invalid(void) {
 
     /* NULL params -> "all defaults", NOT an error. Proceeds past param
      * validation and fails only on the missing file. */
-    m = (struct transcribe_model *) 0xdeadbeef;
+    m = (struct transcribe_model *) (uintptr_t) 0xdeadbeef;
     CHECK(transcribe_model_load_file("/__transcribe_smoke_does_not_exist__.gguf", NULL, &m) ==
           TRANSCRIBE_ERR_FILE_NOT_FOUND);
     CHECK(m == NULL);
@@ -525,7 +525,7 @@ static void test_load_invalid(void) {
      * a defaults shortcut, regardless of the rest of the field values.
      * Defaults are reached by passing a NULL pointer (above). */
     struct transcribe_model_load_params mp0 = { 0 };
-    m                                       = (struct transcribe_model *) 0xdeadbeef;
+    m                                       = (struct transcribe_model *) (uintptr_t) 0xdeadbeef;
     CHECK(transcribe_model_load_file("/__transcribe_smoke_does_not_exist__.gguf", &mp0, &m) ==
           TRANSCRIBE_ERR_BAD_STRUCT_SIZE);
     CHECK(m == NULL);
@@ -535,7 +535,7 @@ static void test_load_invalid(void) {
     struct transcribe_model_load_params mp_dev;
     transcribe_model_load_params_init(&mp_dev);
     mp_dev.device = transcribe_device_get(0);
-    m             = (struct transcribe_model *) 0xdeadbeef;
+    m             = (struct transcribe_model *) (uintptr_t) 0xdeadbeef;
     CHECK(transcribe_model_load_file("/__transcribe_smoke_does_not_exist__.gguf", &mp_dev, &m) ==
           TRANSCRIBE_ERR_FILE_NOT_FOUND);
     CHECK(m == NULL);
@@ -545,14 +545,14 @@ static void test_load_invalid(void) {
     struct transcribe_model_load_params mp_old;
     transcribe_model_load_params_init(&mp_old);
     mp_old.struct_size = offsetof(struct transcribe_model_load_params, no_mmap);
-    m                  = (struct transcribe_model *) 0xdeadbeef;
+    m                  = (struct transcribe_model *) (uintptr_t) 0xdeadbeef;
     CHECK(transcribe_model_load_file("/__transcribe_smoke_does_not_exist__.gguf", &mp_old, &m) ==
           TRANSCRIBE_ERR_FILE_NOT_FOUND);
     CHECK(m == NULL);
 
     /* Otherwise-valid call against a path that does not exist on disk
      * -> FILE_NOT_FOUND. */
-    m = (struct transcribe_model *) 0xdeadbeef;
+    m = (struct transcribe_model *) (uintptr_t) 0xdeadbeef;
     CHECK(transcribe_model_load_file("/__transcribe_smoke_does_not_exist__.gguf", &mp, &m) ==
           TRANSCRIBE_ERR_FILE_NOT_FOUND);
     CHECK(m == NULL);
@@ -564,7 +564,7 @@ static void test_load_invalid(void) {
 static void test_context_invalid(void) {
     struct transcribe_session_params cp;
     transcribe_session_params_init(&cp);
-    struct transcribe_session * c = (struct transcribe_session *) 0xdeadbeef;
+    struct transcribe_session * c = (struct transcribe_session *) (uintptr_t) 0xdeadbeef;
 
     CHECK(transcribe_session_init(NULL, &cp, NULL) == TRANSCRIBE_ERR_INVALID_ARG);
     CHECK(transcribe_session_init(NULL, &cp, &c) == TRANSCRIBE_ERR_INVALID_ARG);
@@ -584,19 +584,19 @@ static void test_run_invalid(void) {
     float pcm[8] = { 0.0f };
 
     CHECK(transcribe_run(NULL, pcm, 8, &rp) == TRANSCRIBE_ERR_INVALID_ARG);
-    CHECK(transcribe_run((struct transcribe_session *) 0x1, NULL, 8, &rp) == TRANSCRIBE_ERR_INVALID_ARG);
+    CHECK(transcribe_run((struct transcribe_session *) (uintptr_t) 0x1, NULL, 8, &rp) == TRANSCRIBE_ERR_INVALID_ARG);
     /* NULL params is no longer an error (means "all defaults"), so it
      * can't be probed with a fake session — it would proceed to
      * dereference it. NULL-params-defaults is exercised end-to-end in the
      * real-model smoke tests instead. */
     /* n_samples must be strictly positive: both negative and zero are
      * rejected before the session is dereferenced (matches stream_feed). */
-    CHECK(transcribe_run((struct transcribe_session *) 0x1, pcm, -1, &rp) == TRANSCRIBE_ERR_INVALID_ARG);
-    CHECK(transcribe_run((struct transcribe_session *) 0x1, pcm, 0, &rp) == TRANSCRIBE_ERR_INVALID_ARG);
+    CHECK(transcribe_run((struct transcribe_session *) (uintptr_t) 0x1, pcm, -1, &rp) == TRANSCRIBE_ERR_INVALID_ARG);
+    CHECK(transcribe_run((struct transcribe_session *) (uintptr_t) 0x1, pcm, 0, &rp) == TRANSCRIBE_ERR_INVALID_ARG);
 }
 
 static void test_open_invalid(void) {
-    struct transcribe_session * s = (struct transcribe_session *) 0xdeadbeef;
+    struct transcribe_session * s = (struct transcribe_session *) (uintptr_t) 0xdeadbeef;
 
     /* NULL out_session -> INVALID_ARG. */
     CHECK(transcribe_open("ignored", NULL, NULL, NULL) == TRANSCRIBE_ERR_INVALID_ARG);
@@ -607,7 +607,7 @@ static void test_open_invalid(void) {
 
     /* NULL load/session params == defaults; missing file -> FILE_NOT_FOUND
      * with no partial session leaked. */
-    s = (struct transcribe_session *) 0xdeadbeef;
+    s = (struct transcribe_session *) (uintptr_t) 0xdeadbeef;
     CHECK(transcribe_open("/__transcribe_smoke_does_not_exist__.gguf", NULL, NULL, &s) ==
           TRANSCRIBE_ERR_FILE_NOT_FOUND);
     CHECK(s == NULL);
@@ -625,7 +625,8 @@ static void test_model_introspection_null(void) {
      * untouched semantically (still zero-initialized by INIT). */
     CHECK(transcribe_model_get_capabilities(NULL, &caps) == TRANSCRIBE_ERR_INVALID_ARG);
     /* NULL out_caps -> INVALID_ARG. */
-    CHECK(transcribe_model_get_capabilities((const struct transcribe_model *) 0x1, NULL) == TRANSCRIBE_ERR_INVALID_ARG);
+    CHECK(transcribe_model_get_capabilities((const struct transcribe_model *) (uintptr_t) 0x1, NULL) ==
+          TRANSCRIBE_ERR_INVALID_ARG);
 
     CHECK_STR_EMPTY(transcribe_model_arch_string(NULL));
     CHECK_STR_EMPTY(transcribe_model_variant_string(NULL));
@@ -690,7 +691,7 @@ static void test_tokenize_null(void) {
     /* NULL model -> INT_MIN (hard error). */
     CHECK(transcribe_tokenize(NULL, "hello", tokens, 8) == INT_MIN);
     /* NULL text -> INT_MIN. */
-    CHECK(transcribe_tokenize((const struct transcribe_model *) 0x1, NULL, tokens, 8) == INT_MIN);
+    CHECK(transcribe_tokenize((const struct transcribe_model *) (uintptr_t) 0x1, NULL, tokens, 8) == INT_MIN);
 }
 
 static int g_abort_calls = 0;
@@ -747,9 +748,11 @@ static void test_timings_null(void) {
     struct transcribe_timings tm;
     transcribe_timings_init(&tm);
     CHECK(transcribe_get_timings(NULL, &tm) == TRANSCRIBE_ERR_INVALID_ARG);
-    CHECK(transcribe_get_timings((const struct transcribe_session *) 0x1, NULL) == TRANSCRIBE_ERR_INVALID_ARG);
+    CHECK(transcribe_get_timings((const struct transcribe_session *) (uintptr_t) 0x1, NULL) ==
+          TRANSCRIBE_ERR_INVALID_ARG);
     struct transcribe_timings tm0 = { 0 };
-    CHECK(transcribe_get_timings((const struct transcribe_session *) 0x1, &tm0) == TRANSCRIBE_ERR_BAD_STRUCT_SIZE);
+    CHECK(transcribe_get_timings((const struct transcribe_session *) (uintptr_t) 0x1, &tm0) ==
+          TRANSCRIBE_ERR_BAD_STRUCT_SIZE);
 }
 
 static void test_result_accessors_null(void) {
@@ -909,8 +912,10 @@ static void test_stream_entries_null(void) {
      * check fires before ctx is dereferenced, so passing a non-NULL
      * fake ctx pointer is fine here. */
     struct transcribe_stream_update upd0 = { 0 };
-    CHECK(transcribe_stream_feed((struct transcribe_session *) 0x1, pcm, 1, &upd0) == TRANSCRIBE_ERR_BAD_STRUCT_SIZE);
-    CHECK(transcribe_stream_finalize((struct transcribe_session *) 0x1, &upd0) == TRANSCRIBE_ERR_BAD_STRUCT_SIZE);
+    CHECK(transcribe_stream_feed((struct transcribe_session *) (uintptr_t) 0x1, pcm, 1, &upd0) ==
+          TRANSCRIBE_ERR_BAD_STRUCT_SIZE);
+    CHECK(transcribe_stream_finalize((struct transcribe_session *) (uintptr_t) 0x1, &upd0) ==
+          TRANSCRIBE_ERR_BAD_STRUCT_SIZE);
 
     struct transcribe_stream_text text0 = { 0 };
     CHECK(transcribe_stream_get_text(NULL, &text0) == TRANSCRIBE_ERR_BAD_STRUCT_SIZE);
@@ -952,12 +957,14 @@ static void test_session_limits_abi(void) {
 
     /* NULL args -> INVALID_ARG (checked before struct_size / model deref). */
     CHECK(transcribe_session_get_limits(NULL, &lim) == TRANSCRIBE_ERR_INVALID_ARG);
-    CHECK(transcribe_session_get_limits((struct transcribe_session *) 0x1, NULL) == TRANSCRIBE_ERR_INVALID_ARG);
+    CHECK(transcribe_session_get_limits((struct transcribe_session *) (uintptr_t) 0x1, NULL) ==
+          TRANSCRIBE_ERR_INVALID_ARG);
 
     /* Non-NULL session + struct_size 0 -> BAD_STRUCT_SIZE, returned before the
      * session is dereferenced (mirrors the stream-param fake-handle tests). */
     struct transcribe_session_limits lim0 = { 0 };
-    CHECK(transcribe_session_get_limits((struct transcribe_session *) 0x1, &lim0) == TRANSCRIBE_ERR_BAD_STRUCT_SIZE);
+    CHECK(transcribe_session_get_limits((struct transcribe_session *) (uintptr_t) 0x1, &lim0) ==
+          TRANSCRIBE_ERR_BAD_STRUCT_SIZE);
 
     /* Supplemental truncation flag on a NULL session is false, not a crash. */
     CHECK(transcribe_was_truncated(NULL) == false);

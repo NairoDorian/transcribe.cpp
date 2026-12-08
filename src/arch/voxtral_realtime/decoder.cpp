@@ -278,7 +278,6 @@ VerifyBuild build_verify_graph(ggml_context *                   ctx,
     }
 
     const int64_t hidden       = hp.dec_hidden;
-    const int64_t vocab        = hp.dec_vocab_size;
     const int     n_layer      = hp.dec_n_layers;
     const float   rms_eps      = hp.dec_rms_norm_eps;
     const auto    block_params = to_block_params(hp);

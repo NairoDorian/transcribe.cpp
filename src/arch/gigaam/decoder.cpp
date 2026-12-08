@@ -356,14 +356,14 @@ static void joint_argmax_span(const HostDecoderWeights & h,
     cblas_sgemm(CblasRowMajor, CblasNoTrans, CblasTrans, n_frames, n_classes, joint_h, 1.0f, join.data(), joint_h,
                 h.joint_out_w.data(), joint_h, 0.0f, logits.data(), n_classes);
 #else
-    int t = 0;
-    for (; t + 4 <= n_frames; t += 4) {
-        matvec_t_4(h.joint_out_w_t.data(), join.data() + static_cast<size_t>(t) * joint_h, n_classes, joint_h,
-                   logits.data() + static_cast<size_t>(t) * n_classes);
+    int frame = 0;
+    for (; frame + 4 <= n_frames; frame += 4) {
+        matvec_t_4(h.joint_out_w_t.data(), join.data() + static_cast<size_t>(frame) * joint_h, n_classes, joint_h,
+                   logits.data() + static_cast<size_t>(frame) * n_classes);
     }
-    for (; t < n_frames; ++t) {
-        matvec_t_add(h.joint_out_w_t.data(), nullptr, join.data() + static_cast<size_t>(t) * joint_h, n_classes,
-                     joint_h, logits.data() + static_cast<size_t>(t) * n_classes);
+    for (; frame < n_frames; ++frame) {
+        matvec_t_add(h.joint_out_w_t.data(), nullptr, join.data() + static_cast<size_t>(frame) * joint_h, n_classes,
+                     joint_h, logits.data() + static_cast<size_t>(frame) * n_classes);
     }
 #endif
 

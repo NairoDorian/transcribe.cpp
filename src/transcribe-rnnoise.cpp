@@ -1169,7 +1169,7 @@ struct Denoiser::State {
     }
 
     int remove_doubling(int pitch_idx, float & gain_out) {
-        const float * x          = pitch_buf;
+        const float * pbuf       = pitch_buf;
         constexpr int min_period = k_pitch_min / 2;
         constexpr int max_period = k_pitch_max / 2;
         constexpr int n          = k_pitch_frame / 2;
@@ -1177,13 +1177,13 @@ struct Denoiser::State {
         const int     prev       = last_period / 2;
         float *       yy_lookup  = scratch;
         int           t          = t0;
-        const float * xm         = x + max_period;
+        const float * xm         = pbuf + max_period;
         const float   xx         = inner_prod(xm, xm, n);
-        float         xy         = inner_prod(xm, x + (max_period - t0), n);
+        float         xy         = inner_prod(xm, pbuf + (max_period - t0), n);
         yy_lookup[0]             = xx;
         float yy                 = xx;
         for (int i = 1; i <= max_period; ++i) {
-            yy += x[max_period - i] * x[max_period - i] - x[max_period + n - i] * x[max_period + n - i];
+            yy += pbuf[max_period - i] * pbuf[max_period - i] - pbuf[max_period + n - i] * pbuf[max_period + n - i];
             yy_lookup[i] = std::max(yy, 0.0f);
         }
         yy                  = yy_lookup[t0];
@@ -1202,8 +1202,8 @@ struct Denoiser::State {
             } else {
                 t1b = (2 * k_second_check[k] * t0 + k) / (2 * k);
             }
-            xy               = inner_prod(xm, x + (max_period - t1), n);
-            const float xy2  = inner_prod(xm, x + (max_period - t1b), n);
+            xy               = inner_prod(xm, pbuf + (max_period - t1), n);
+            const float xy2  = inner_prod(xm, pbuf + (max_period - t1b), n);
             xy               = (xy + xy2) / 2.0f;
             yy               = (yy_lookup[t1] + yy_lookup[t1b]) / 2.0f;
             const float g1   = pitch_gain(xy, xx, yy);
@@ -1233,7 +1233,7 @@ struct Denoiser::State {
         float pg = best_yy <= best_xy ? 1.0f : best_xy / (best_yy + 1.0f);
         float xc[3];
         for (int k = 0; k < 3; ++k) {
-            xc[k] = inner_prod(xm, x + (max_period - (t + k - 1)), n);
+            xc[k] = inner_prod(xm, pbuf + (max_period - (t + k - 1)), n);
         }
         int offset = 0;
         if (xc[2] - xc[0] > 0.7f * (xc[1] - xc[0])) {

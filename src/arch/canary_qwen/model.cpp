@@ -1041,7 +1041,6 @@ transcribe_status run(transcribe_session *          context,
     }
 
     const bool profile_decode       = transcribe::env::flag("TRANSCRIBE_PERF_DEBUG");
-    int64_t    t_prefill_us         = 0;
     int64_t    t_prefill_compute_us = 0;
     {
         const int64_t t0 = ggml_time_us();
@@ -1051,7 +1050,6 @@ transcribe_status run(transcribe_session *          context,
             return TRANSCRIBE_ERR_BACKEND;
         }
         t_prefill_compute_us = ggml_time_us() - t0;
-        t_prefill_us         = t_prefill_compute_us;
     }
 
     cc->kv_cache.n    = T_prompt;

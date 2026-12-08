@@ -84,7 +84,10 @@ ggml_tensor * rope(ggml_context * ctx, ggml_tensor * x, ggml_tensor * cos3, ggml
 
 CrossKvGraph build_cross_kv_graph(ggml_context * ctx, const Weights & w, const HParams & hp, KvCache & cache) {
     CrossKvGraph cg;
-    cg.graph     = ggml_new_graph_custom(ctx, 1024, false);
+    cg.graph = ggml_new_graph_custom(ctx, 1024, false);
+    if (cg.graph == nullptr) {
+        return cg;
+    }
     const int T  = cache.T;
     const int H  = hp.dec_n_heads;
     const int hd = hp.dec_head_dim;
@@ -123,7 +126,12 @@ DecodeGraph build_decode_graph(ggml_context *                 ctx,
     const float eps      = hp.dec_rms_eps;
     const float kq_scale = static_cast<float>(std::pow(static_cast<double>(hd), -0.5));
 
-    dg.graph = ggml_new_graph_custom(ctx, 16384, false);
+    const size_t graph_nodes =
+        std::max<size_t>(16384, static_cast<size_t>(B) * static_cast<size_t>(hp.dec_n_layers) * 128 + 4096);
+    dg.graph = ggml_new_graph_custom(ctx, graph_nodes, false);
+    if (dg.graph == nullptr) {
+        return dg;
+    }
 
     auto keep = [&](ggml_tensor * t, const std::string & name) {
         transcribe::debug::mark_tensor_for_dump(t);

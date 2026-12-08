@@ -1512,6 +1512,18 @@ transcribe_status run_batch(transcribe_session *          session,
         max_n_kv = ceiling;
     }
 
+    // Release the batched KV cache on exit so large multi-slab buffers do not
+    // stay pinned in VRAM after run_batch completes or fails.
+    struct BatchKvGuard {
+        CanaryQwenSession * cc;
+
+        ~BatchKvGuard() {
+            cc->kv_cache_batch.free();
+            cc->kv_batch_cap   = 0;
+            cc->kv_batch_n_ctx = 0;
+        }
+    } batch_kv_guard{ cc };
+
     // Allocate batched KV cache.
     ggml_type kv_type = (cc->kv_type == TRANSCRIBE_KV_TYPE_F32) ? GGML_TYPE_F32 : GGML_TYPE_F16;
     if (cc->kv_cache_batch.self_k == nullptr || cc->kv_batch_cap != n || cc->kv_batch_n_ctx != max_n_kv) {

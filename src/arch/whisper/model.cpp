@@ -76,7 +76,8 @@ WhisperSession::~WhisperSession() {
 
 // Base release_scratch has freed sched/compute_ctx; drop what pointed into them.
 void WhisperSession::on_scratch_released() noexcept {
-    compute_ctx_size = 0;
+    compute_ctx_size     = 0;
+    compute_ctx_in_arena = false;
 }
 
 bool enc_out_init(WhisperEncOut & enc_out, ggml_backend_t backend, int d_model, int T_enc) {
@@ -276,18 +277,20 @@ bool ensure_compute_ctx(WhisperSession * cc, size_t mem, transcribe::GraphArena 
         if (cc->compute_ctx != nullptr) {
             ggml_free(cc->compute_ctx);
         }
-        cc->compute_ctx      = arena->init(mem);
-        cc->compute_ctx_size = cc->compute_ctx != nullptr ? mem : 0;
+        cc->compute_ctx          = arena->init(mem);
+        cc->compute_ctx_size     = cc->compute_ctx != nullptr ? mem : 0;
+        cc->compute_ctx_in_arena = cc->compute_ctx != nullptr;
         return cc->compute_ctx != nullptr;
     }
     if (cc->compute_ctx != nullptr) {
-        if (cc->compute_ctx_size >= mem) {
+        if (!cc->compute_ctx_in_arena && cc->compute_ctx_size >= mem) {
             ggml_reset(cc->compute_ctx);
             return true;
         }
         ggml_free(cc->compute_ctx);
-        cc->compute_ctx      = nullptr;
-        cc->compute_ctx_size = 0;
+        cc->compute_ctx          = nullptr;
+        cc->compute_ctx_size     = 0;
+        cc->compute_ctx_in_arena = false;
     }
 
     ggml_init_params p{};
@@ -298,7 +301,8 @@ bool ensure_compute_ctx(WhisperSession * cc, size_t mem, transcribe::GraphArena 
     if (cc->compute_ctx == nullptr) {
         return false;
     }
-    cc->compute_ctx_size = mem;
+    cc->compute_ctx_size     = mem;
+    cc->compute_ctx_in_arena = false;
     return true;
 }
 
@@ -3215,6 +3219,19 @@ transcribe_status whisper_run_batch(transcribe_session *          session,
         const ggml_tensor * probe = !cm->weights.dec_blocks.empty() ? cm->weights.dec_blocks[0].self_q_w : nullptr;
         kv_type_g                 = (probe != nullptr && probe->type == GGML_TYPE_F32) ? GGML_TYPE_F32 : GGML_TYPE_F16;
     }
+
+    // Free the batched KV cache on exit so multi-slab buffers do not stay
+    // pinned or leak into a subsequent single-shot run().
+    struct BatchKvGuard {
+        WhisperSession * cc;
+
+        ~BatchKvGuard() {
+            if (cc->kv_cache.n_batch > 1) {
+                cc->kv_cache.free();
+            }
+        }
+    } batch_kv_guard{ cc };
+
     if (cc->kv_cache.buffer != nullptr &&
         (cc->kv_cache.n_batch != B || cc->kv_cache.T_enc != T_enc_max || cc->kv_cache.n_ctx != max_n_kv)) {
         cc->kv_cache.free();
@@ -3238,7 +3255,8 @@ transcribe_status whisper_run_batch(transcribe_session *          session,
             ggml_free(cc->compute_ctx);
             cc->compute_ctx = nullptr;
         }
-        cc->compute_ctx_size = 0;
+        cc->compute_ctx_size     = 0;
+        cc->compute_ctx_in_arena = false;
         ggml_init_params ip{};
         ip.mem_size     = mem;
         ip.mem_buffer   = nullptr;

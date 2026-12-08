@@ -296,10 +296,11 @@ struct WhisperModel final : public transcribe_model {
 };
 
 struct WhisperSession final : public transcribe_session {
-    // Currently-allocated capacity of compute_ctx (mem_size). Used by
-    // ensure_compute_ctx to decide between ggml_reset (cheap reuse)
-    // and ggml_free + ggml_init (only when more space is needed).
-    size_t compute_ctx_size = 0;
+    // Currently-allocated capacity of compute_ctx (mem_size), and whether that
+    // context is backed by step_arena rather than a heap allocation. Used by
+    // ensure_compute_ctx so a non-arena call never ggml_resets into step_arena.
+    size_t compute_ctx_size     = 0;
+    bool   compute_ctx_in_arena = false;
 
     // The decode-step graph's metadata, kept across runs so the step graph
     // keeps its CUDA graph from run to run (transcribe::GraphArena).

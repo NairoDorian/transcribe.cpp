@@ -516,6 +516,9 @@ transcribe_status run_batch(transcribe_session *          session,
                         feats[i].size() * sizeof(float));
         }
 
+        if (cc->poll_abort()) {
+            return TRANSCRIBE_ERR_ABORTED;
+        }
         EncoderBuild eb{};
         if (auto st = run_encoder(cc, cm, T_max, lens, eb); st == TRANSCRIBE_OK) {
             const int    t_out     = static_cast<int>(eb.ctc_logits->ne[1]);

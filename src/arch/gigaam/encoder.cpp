@@ -12,6 +12,7 @@
 #include "ggml.h"
 #include "transcribe-debug.h"
 #include "transcribe-env.h"
+#include "transcribe-flash-policy.h"
 #include "transcribe-log.h"
 #include "weights.h"
 
@@ -641,7 +642,19 @@ EncoderBuild build_zapformer_encoder_graph(ggml_context *        ctx,
         language = ggml_get_rows(ctx, zap.language_embed, eb.zap_language_in);
     }
 
-    const bool use_flash = (backend_name != nullptr && std::string(backend_name).find("CPU") == std::string::npos);
+    bool use_flash = (backend_name != nullptr && std::string(backend_name).find("CPU") == std::string::npos);
+    if (use_flash) {
+        for (const auto & shp : hp.zap_stages) {
+            if (!conf::flash_supports_unmasked(backend_name, shp.qdim, shp.n_heads)) {
+                use_flash = false;
+                break;
+            }
+        }
+    }
+    {
+        bool dec_unused = false;
+        transcribe::flash::apply_env_overrides(use_flash, dec_unused);
+    }
 
     // Flash attention takes the odd-length key mask as F16 [T_pad, T_pad];
     // build it once and share it across the full-rate stages.
@@ -851,10 +864,12 @@ EncoderBuild build_encoder_graph(ggml_context *        ctx,
     // the manual path on CPU and elsewhere. CUDA has none for GigaAM's
     // head_dim 48, and the scheduler then ran every block's attention on the
     // CPU (two transfers per block).
-    const bool use_flash =
-        backend_name != nullptr && std::string(backend_name).find("CPU") == std::string::npos &&
-        (transcribe::env::flag("TRANSCRIBE_FORCE_FLASH") ||
-         conf::flash_supports_unmasked(backend_name, hp.enc_d_model / hp.enc_n_heads, hp.enc_n_heads));
+    bool use_flash = backend_name != nullptr && std::string(backend_name).find("CPU") == std::string::npos &&
+                     conf::flash_supports_unmasked(backend_name, hp.enc_d_model / hp.enc_n_heads, hp.enc_n_heads);
+    {
+        bool dec_unused = false;
+        transcribe::flash::apply_env_overrides(use_flash, dec_unused);
+    }
 
     const int n_layers = hp.enc_n_layers;
     eb.dumps.all_block_outs.reserve(n_layers);

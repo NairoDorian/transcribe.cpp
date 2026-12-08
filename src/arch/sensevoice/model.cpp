@@ -977,6 +977,14 @@ transcribe_status run_batch(transcribe_session *          session,
     return TRANSCRIBE_OK;
 }
 
+transcribe_status run_validate(const transcribe_session * ctx, const transcribe_run_params * params) {
+    if (ctx == nullptr || ctx->model == nullptr || params == nullptr) {
+        return TRANSCRIBE_OK;
+    }
+    std::vector<uint8_t> mask;
+    return sensevoice_language_mask(static_cast<const SenseVoiceModel *>(ctx->model), params, mask);
+}
+
 }  // namespace
 
 extern const Arch arch = {
@@ -992,6 +1000,7 @@ extern const Arch arch = {
     /* .stream_finalize  = */ nullptr,
     /* .stream_reset     = */ nullptr,
     /* .accepts_ext_kind = */ nullptr,
+    /* .run_validate     = */ run_validate,
 };
 
 }  // namespace transcribe::sensevoice

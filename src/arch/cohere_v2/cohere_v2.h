@@ -102,6 +102,9 @@ struct CohereV2Session final : public transcribe_session {
     std::vector<float>                    mel_buf;
     // Decoder caches, reused across runs / chunks (index = batch stream).
     std::vector<std::unique_ptr<KvCache>> caches;
+    // Step graph metadata arena, kept across runs so static_steps graphs
+    // preserve captured CUDA graphs (transcribe::GraphArena).
+    transcribe::GraphArena                step_arena;
 
     CohereV2Session() = default;
     ~CohereV2Session() override;

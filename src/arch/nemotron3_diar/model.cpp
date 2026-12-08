@@ -793,6 +793,9 @@ transcribe_diarize_session * diarize_new_session() {
 }
 
 transcribe_status diarize_run_validate(const transcribe_diarize_params * params) {
+    if (params == nullptr || params->family == nullptr) {
+        return TRANSCRIBE_OK;
+    }
     if (const transcribe_status st = transcribe_ext_check(params->family, TRANSCRIBE_EXT_KIND_NEMOTRON3_DIAR_DIARIZE,
                                                           sizeof(struct transcribe_nemotron3_diar_diarize_ext));
         st != TRANSCRIBE_OK) {

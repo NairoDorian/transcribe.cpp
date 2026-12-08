@@ -93,9 +93,12 @@ ggml_tensor * block_bidi(ggml_context *             ctx,
 
     // Permute to [head_dim, T_total, n_kv_heads] (effective layout for
     // mul_mat with q permuted to [head_dim, T_total, n_heads]).
+    // Only Q uses attn_input(); K and V must be materialized via ggml_cont()
+    // because Metal's kernel_flash_attn_ext_pad reads nb11 bytes per row when
+    // T_total % ncpsg != 0, which overreads non-contiguous permuted views.
     ggml_tensor * Q_att = transcribe::flash::attn_input(ctx, ggml_permute(ctx, Q, 0, 2, 1, 3), use_flash);
-    ggml_tensor * K_att = transcribe::flash::attn_input(ctx, ggml_permute(ctx, K, 0, 2, 1, 3), use_flash);
-    ggml_tensor * V_att = transcribe::flash::attn_input(ctx, ggml_permute(ctx, V, 0, 2, 1, 3), use_flash);
+    ggml_tensor * K_att = ggml_cont(ctx, ggml_permute(ctx, K, 0, 2, 1, 3));
+    ggml_tensor * V_att = ggml_cont(ctx, ggml_permute(ctx, V, 0, 2, 1, 3));
 
     ggml_tensor * o = nullptr;
     if (use_flash) {

@@ -1295,7 +1295,7 @@ void publish_stream_text(Session * cc, Model * cm, std::string text, int64_t aud
     transcribe_session::SegmentEntry seg{};
     seg.text  = std::move(text);
     seg.t0_ms = 0;
-    seg.t1_ms = audio_ms;
+    seg.t1_ms = cc->stream_real_ms(audio_ms);
     cc->segments.push_back(std::move(seg));
     (void) cm;
 }
@@ -2500,8 +2500,21 @@ transcribe_status run_batch(transcribe_session *          session,
     // Step attention reads only the valid window: the batch's actual max audio
     // length, not the power-of-2 allocation. min() preserves the full window if
     // the alloc was capped. Bit-identical (extra slots are masked).
-    const int       read_n_kv = std::min(max_audio, max_n_kv);
-    const ggml_type kv_type   = (cc->kv_type == TRANSCRIBE_KV_TYPE_F32) ? GGML_TYPE_F32 : GGML_TYPE_F16;
+    const int read_n_kv = std::min(max_audio, max_n_kv);
+
+    // Release the batched KV cache on exit so large multi-slab buffers do not
+    // stay pinned in VRAM after run_batch completes or fails.
+    struct BatchKvGuard {
+        Session * cc;
+
+        ~BatchKvGuard() {
+            cc->kv_cache_batch.free();
+            cc->kv_batch_cap   = 0;
+            cc->kv_batch_n_ctx = 0;
+        }
+    } batch_kv_guard{ cc };
+
+    const ggml_type kv_type = (cc->kv_type == TRANSCRIBE_KV_TYPE_F32) ? GGML_TYPE_F32 : GGML_TYPE_F16;
     if (cc->kv_cache_batch.self_k == nullptr || cc->kv_batch_cap != n || cc->kv_batch_n_ctx < max_n_kv) {
         cc->kv_cache_batch.free();
         if (!transcribe::causal_lm::kv_init_batched(cc->kv_cache_batch, cm->plan.primary, max_n_kv,

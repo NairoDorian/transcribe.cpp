@@ -595,16 +595,24 @@ bool primary_is_cpu(const CohereV2Model * m) {
     return m->plan.primary_kind == transcribe::BackendKind::Cpu;
 }
 
-transcribe_status new_compute_ctx(CohereV2Session * s, size_t n_tensors, size_t graph_size) {
+transcribe_status new_compute_ctx(CohereV2Session *        s,
+                                  size_t                   n_tensors,
+                                  size_t                   graph_size,
+                                  transcribe::GraphArena * arena = nullptr) {
     if (s->compute_ctx != nullptr) {
         ggml_free(s->compute_ctx);
         s->compute_ctx = nullptr;
     }
-    ggml_init_params ip{};
-    ip.mem_size    = n_tensors * ggml_tensor_overhead() + ggml_graph_overhead_custom(graph_size, false) + 4096;
-    ip.mem_buffer  = nullptr;
-    ip.no_alloc    = true;
-    s->compute_ctx = ggml_init(ip);
+    const size_t bytes = n_tensors * ggml_tensor_overhead() + ggml_graph_overhead_custom(graph_size, false) + 4096;
+    if (arena != nullptr) {
+        s->compute_ctx = arena->init(bytes);
+    } else {
+        ggml_init_params ip{};
+        ip.mem_size    = bytes;
+        ip.mem_buffer  = nullptr;
+        ip.no_alloc    = true;
+        s->compute_ctx = ggml_init(ip);
+    }
     return s->compute_ctx != nullptr ? TRANSCRIBE_OK : TRANSCRIBE_ERR_OOM;
 }
 
@@ -882,6 +890,9 @@ transcribe_status decode_streams(CohereV2Session *                    s,
             return st;
         }
         CrossKvGraph cg = build_cross_kv_graph(s->compute_ctx, m->weights, hp, *c);
+        if (cg.graph == nullptr) {
+            return TRANSCRIBE_ERR_OOM;
+        }
         if (const auto st = alloc_and_compute(
                 s, cg.graph,
                 [&]() {
@@ -910,10 +921,16 @@ transcribe_status decode_streams(CohereV2Session *                    s,
         opt.force_vec_dot = force_for(P, B);
         opt.dumps_decoder = single && !req.long_form && req.dump >= DumpLevel::Decoder;
         opt.dumps_full    = single && !req.long_form && req.dump >= DumpLevel::Full;
-        if (const auto st = new_compute_ctx(s, 65536, 16384); st != TRANSCRIBE_OK) {
+        const size_t graph_nodes =
+            std::max<size_t>(16384, static_cast<size_t>(B) * static_cast<size_t>(hp.dec_n_layers) * 128 + 4096);
+        const size_t n_tensors = std::max<size_t>(65536, graph_nodes * 4);
+        if (const auto st = new_compute_ctx(s, n_tensors, graph_nodes); st != TRANSCRIBE_OK) {
             return st;
         }
-        DecodeGraph          dg = build_decode_graph(s->compute_ctx, m->weights, hp, streams, opt);
+        DecodeGraph dg = build_decode_graph(s->compute_ctx, m->weights, hp, streams, opt);
+        if (dg.graph == nullptr) {
+            return TRANSCRIBE_ERR_OOM;
+        }
         std::vector<int32_t> toks;
         toks.reserve(static_cast<size_t>(P) * B);
         for (int b = 0; b < B; ++b) {
@@ -990,13 +1007,19 @@ transcribe_status decode_streams(CohereV2Session *                    s,
             }
             win = std::min(win, req.cap);
             if (sg.graph == nullptr || sg_active != active || need > sg_window) {
-                opt.static_kv     = req.cap;
-                opt.static_window = win;
-                sg_window         = win;
-                if (const auto st = new_compute_ctx(s, 65536, 16384); st != TRANSCRIBE_OK) {
+                opt.static_kv            = req.cap;
+                opt.static_window        = win;
+                sg_window                = win;
+                const size_t graph_nodes = std::max<size_t>(
+                    16384, static_cast<size_t>(nb) * static_cast<size_t>(hp.dec_n_layers) * 128 + 4096);
+                const size_t n_tensors = std::max<size_t>(65536, graph_nodes * 4);
+                if (const auto st = new_compute_ctx(s, n_tensors, graph_nodes, &s->step_arena); st != TRANSCRIBE_OK) {
                     return st;
                 }
-                sg        = build_decode_graph(s->compute_ctx, m->weights, hp, act, opt);
+                sg = build_decode_graph(s->compute_ctx, m->weights, hp, act, opt);
+                if (sg.graph == nullptr) {
+                    return TRANSCRIBE_ERR_OOM;
+                }
                 sg_active = active;
                 ggml_backend_sched_reset(s->sched);
                 if (!TRANSCRIBE_ALLOC_SCHED_GRAPH(s->sched, sg.graph, kTag)) {
@@ -1013,6 +1036,9 @@ transcribe_status decode_streams(CohereV2Session *                    s,
                 return TRANSCRIBE_ERR_BACKEND;
             }
         } else {
+            const size_t graph_nodes =
+                std::max<size_t>(16384, static_cast<size_t>(nb) * static_cast<size_t>(hp.dec_n_layers) * 128 + 4096);
+            const size_t n_tensors = std::max<size_t>(65536, graph_nodes * 4);
             if (!reserved) {
                 // Reserve the scheduler for the longest step of this decode so
                 // the per-step allocations never regrow the compute buffer.
@@ -1020,17 +1046,22 @@ transcribe_status decode_streams(CohereV2Session *                    s,
                 for (auto & ws : worst) {
                     ws.n_past = req.cap - 2;
                 }
-                if (new_compute_ctx(s, 65536, 16384) == TRANSCRIBE_OK) {
+                if (new_compute_ctx(s, n_tensors, graph_nodes) == TRANSCRIBE_OK) {
                     DecodeGraph wg = build_decode_graph(s->compute_ctx, m->weights, hp, worst, opt);
-                    ggml_backend_sched_reset(s->sched);
-                    ggml_backend_sched_reserve(s->sched, wg.graph);
+                    if (wg.graph != nullptr) {
+                        ggml_backend_sched_reset(s->sched);
+                        ggml_backend_sched_reserve(s->sched, wg.graph);
+                    }
                 }
                 reserved = true;
             }
-            if (const auto st = new_compute_ctx(s, 65536, 16384); st != TRANSCRIBE_OK) {
+            if (const auto st = new_compute_ctx(s, n_tensors, graph_nodes); st != TRANSCRIBE_OK) {
                 return st;
             }
             dg = build_decode_graph(s->compute_ctx, m->weights, hp, act, opt);
+            if (dg.graph == nullptr) {
+                return TRANSCRIBE_ERR_OOM;
+            }
             if (const auto st = alloc_and_compute(
                     s, dg.graph, [&]() { fill_decode_inputs(dg, hp, act, 1, toks); }, "decode step");
                 st != TRANSCRIBE_OK) {
@@ -1123,8 +1154,10 @@ void align_piece(CohereV2Model * m, const RunConfig & rc, const Encoded & e, boo
     pr.words               = std::move(ao.words);
     pr.align_error         = ao.error;
     if (dump && !ao.frame_labels.empty()) {
-        std::vector<float> lab(ao.frame_labels.begin(), ao.frame_labels.end());
-        const long long    n = static_cast<long long>(lab.size());
+        std::vector<float> lab(ao.frame_labels.size());
+        std::transform(ao.frame_labels.begin(), ao.frame_labels.end(), lab.begin(),
+                       [](int v) { return static_cast<float>(v); });
+        const long long n = static_cast<long long>(lab.size());
         transcribe::debug::dump_host_f32("ctc.align.labels", lab.data(), n, &n, 1, kTag);
         transcribe::debug::dump_host_f32("ctc.align.scores", ao.frame_scores.data(), n, &n, 1, kTag);
     }
@@ -1427,6 +1460,21 @@ transcribe_status run_batch(transcribe_session *          session,
         s->was_truncated = any_trunc;
     };
 
+    // Trim extra per-stream KV caches after run_batch (keep at most slot 0 on
+    // success, clear all on error) so large batches do not stay pinned in VRAM.
+    struct BatchCacheTrimGuard {
+        CohereV2Session * s;
+        bool              ok = false;
+
+        ~BatchCacheTrimGuard() {
+            if (!ok) {
+                s->caches.clear();
+            } else if (s->caches.size() > 1) {
+                s->caches.resize(1);
+            }
+        }
+    } cache_guard{ s };
+
     // Pass 1: classify; long recordings go through the long-form path.
     for (int b = 0; b < n; ++b) {
         if (pcm[b] == nullptr || n_samples[b] <= 0) {
@@ -1558,6 +1606,7 @@ transcribe_status run_batch(transcribe_session *          session,
     }
     s->clear_result();
     finish(n);
+    cache_guard.ok = true;
     return TRANSCRIBE_OK;
 }
 

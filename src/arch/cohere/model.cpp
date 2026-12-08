@@ -888,15 +888,16 @@ transcribe_status run(transcribe_session *          session,
 
     // ----- Initialize KV cache -----
     {
-        // Free any existing cache if T_enc changed.
-        if (cc->kv_cache.buffer != nullptr && cc->kv_cache.T_enc != T_enc) {
+        // Decoder self-KV ceiling: the model's trained dec_max_seq,
+        // optionally lowered (never raised) by the caller's n_ctx knob.
+        const int n_ctx = cohere_dec_ctx_ceiling(cc->n_ctx, cm->hparams);
+        // Free any existing cache if geometry or batch count changed.
+        if (cc->kv_cache.buffer != nullptr &&
+            (cc->kv_cache.n_batch != 1 || cc->kv_cache.n_ctx != n_ctx || cc->kv_cache.T_enc != T_enc)) {
             cc->kv_cache.free();
         }
 
         if (cc->kv_cache.buffer == nullptr) {
-            // Decoder self-KV ceiling: the model's trained dec_max_seq,
-            // optionally lowered (never raised) by the caller's n_ctx knob.
-            const int n_ctx      = cohere_dec_ctx_ceiling(cc->n_ctx, cm->hparams);
             // Decoder cache dtype: honor user override, else default to
             // F16 (weights are bf16, so F16 KV is lossless-enough and
             // halves autoregressive memory bandwidth).
@@ -1645,6 +1646,14 @@ transcribe_status run_batch(transcribe_session *          session,
     if (max_n_kv > n_ctx_cap) {
         max_n_kv = n_ctx_cap;
     }
+
+    // Free the batched KV cache on exit so multi-slab buffers do not stay
+    // pinned or leak into a subsequent single-shot run().
+    struct BatchKvGuard {
+        CohereSession * cc;
+
+        ~BatchKvGuard() { cc->kv_cache.free(); }
+    } batch_kv_guard{ cc };
 
     ggml_type kv_type = (cc->kv_type == TRANSCRIBE_KV_TYPE_F32) ? GGML_TYPE_F32 : GGML_TYPE_F16;
     if (cc->kv_cache.buffer != nullptr &&

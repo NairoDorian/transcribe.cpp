@@ -889,10 +889,42 @@ void finalize_granite_result(GraniteModel *                cm,
 // WARN-skipped, none known is UNSUPPORTED_LANGUAGE). Inactive with an explicit
 // language, no list, or a translate task (the output is then the target
 // language, not the speaker's).
+static transcribe_status validate_language_allowlist(const GraniteModel * cm, const transcribe_run_params * params) {
+    if (params == nullptr ||
+        (params->language != nullptr && params->language[0] != '\0' && std::strcmp(params->language, "auto") != 0) ||
+        params->n_allowed_languages <= 0 || params->allowed_languages == nullptr ||
+        params->task == TRANSCRIBE_TASK_TRANSLATE) {
+        return TRANSCRIBE_OK;
+    }
+    std::vector<std::string> advertised;
+    for (int j = 0; cm->caps.languages != nullptr && j < cm->caps.n_languages; ++j) {
+        if (cm->caps.languages[j] != nullptr) {
+            advertised.emplace_back(cm->caps.languages[j]);
+        }
+    }
+    int n_known = 0;
+    for (int32_t i = 0; i < params->n_allowed_languages; ++i) {
+        const char * code = params->allowed_languages[i];
+        if (code == nullptr || code[0] == '\0') {
+            return TRANSCRIBE_ERR_INVALID_ARG;
+        }
+        if (!transcribe::lang::resolve_all(code, advertised).empty()) {
+            n_known += 1;
+        }
+    }
+    if (n_known == 0) {
+        log_msg(TRANSCRIBE_LOG_LEVEL_ERROR, "granite: none of the %d allowed languages is one this model transcribes",
+                params->n_allowed_languages);
+        return TRANSCRIBE_ERR_UNSUPPORTED_LANGUAGE;
+    }
+    return TRANSCRIBE_OK;
+}
+
 static transcribe_status prepare_language_bias(GraniteSession *              cc,
                                                const GraniteModel *          cm,
                                                const transcribe_run_params * params) {
-    if (params == nullptr || (params->language != nullptr && params->language[0] != '\0') ||
+    if (params == nullptr ||
+        (params->language != nullptr && params->language[0] != '\0' && std::strcmp(params->language, "auto") != 0) ||
         params->n_allowed_languages <= 0 || params->allowed_languages == nullptr ||
         params->task == TRANSCRIBE_TASK_TRANSLATE) {
         cc->lang_bias.clear();
@@ -1433,6 +1465,7 @@ transcribe_status run(transcribe_session *          ctx_base,
     // it captured on the previous run (transcribe::GraphArena).
     ggml_context * step_ctx = cc->step_arena.init(32 * 1024 * 1024);
     if (step_ctx == nullptr) {
+        cleanup_gpu();
         return TRANSCRIBE_ERR_OOM;
     }
     // Pipelined steps on a GPU (causal_lm::StepPipeline: the next step is
@@ -1480,6 +1513,12 @@ transcribe_status run(transcribe_session *          ctx_base,
         }
         int launched = 0;
         for (int step_i = 0; step_i < max_steps; ++step_i) {
+            if (cc->poll_abort()) {
+                pipe.drain();
+                ggml_free(step_ctx);
+                cleanup_gpu();
+                return TRANSCRIBE_ERR_ABORTED;
+            }
             if (next_id == eos_id) {
                 break;
             }
@@ -1506,6 +1545,11 @@ transcribe_status run(transcribe_session *          ctx_base,
         pipe.drain();  // waits for a step launched past the stop
     }
     for (int step_i = 0; !piped && step_i < max_steps; ++step_i) {
+        if (cc->poll_abort()) {
+            ggml_free(step_ctx);
+            cleanup_gpu();
+            return TRANSCRIBE_ERR_ABORTED;
+        }
         if (next_id == eos_id) {
             break;
         }
@@ -1785,6 +1829,10 @@ transcribe_status run_validate(const transcribe_session * ctx, const transcribe_
                 "(not word timestamps or speaker attribution)");
         return TRANSCRIBE_ERR_INVALID_ARG;
     }
+    if (const transcribe_status st = validate_language_allowlist(static_cast<const GraniteModel *>(ctx->model), params);
+        st != TRANSCRIBE_OK) {
+        return st;
+    }
     if (!diarize_requested(ctx->model, params)) {
         return TRANSCRIBE_OK;
     }
@@ -1812,9 +1860,11 @@ transcribe_status run_batch(transcribe_session *          session,
     }
 
     // A language allowlist biases each row's own step graph, which the batched
-    // step graph does not carry.
-    const bool allowlist = params != nullptr && (params->language == nullptr || params->language[0] == '\0') &&
-                           params->n_allowed_languages > 0;
+    // step graph does not carry. Inactive for translate tasks.
+    const bool allowlist =
+        params != nullptr &&
+        (params->language == nullptr || params->language[0] == '\0' || std::strcmp(params->language, "auto") == 0) &&
+        params->n_allowed_languages > 0 && params->task != TRANSCRIBE_TASK_TRANSLATE;
     if (!cc->decoder_use_flash || transcribe::debug::enabled() || n == 1 || allowlist) {
         return run_batch_serial(cc, pcm, n_samples, n, params);
     }
@@ -1939,6 +1989,18 @@ transcribe_status run_batch(transcribe_session *          session,
     if (max_n_kv > ceiling) {
         max_n_kv = ceiling;
     }
+
+    // Release the batched KV cache on exit so large multi-slab buffers do not
+    // stay pinned in VRAM after run_batch completes or fails.
+    struct BatchKvGuard {
+        GraniteSession * cc;
+
+        ~BatchKvGuard() {
+            cc->kv_batch.free();
+            cc->kv_batch_cap   = 0;
+            cc->kv_batch_n_ctx = 0;
+        }
+    } batch_kv_guard{ cc };
 
     // Allocate batched KV cache.
     ggml_type kv_type = (cc->kv_type == TRANSCRIBE_KV_TYPE_F32) ? GGML_TYPE_F32 : GGML_TYPE_F16;

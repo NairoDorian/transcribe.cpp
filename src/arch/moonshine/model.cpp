@@ -290,11 +290,39 @@ transcribe_status init_context(transcribe_model *                model,
     cc->n_threads = params->n_threads;
     cc->kv_type   = params->kv_type;
 
-    // See MoonshineSession for why decoder FA is Metal-only-off.
-    auto *     cm         = static_cast<MoonshineModel *>(model);
-    const bool is_metal   = (cm->plan.primary_kind == transcribe::BackendKind::Metal);
-    cc->encoder_use_flash = true;
-    cc->decoder_use_flash = !is_metal;
+    // Probe flash-attention support per head dim on the primary GPU backend so
+    // non-power-of-two head dims (e.g. moonshine-base head_dim_padded=56) do
+    // not fall back to CPU per-block on CUDA or Metal.
+    auto *     cm       = static_cast<MoonshineModel *>(model);
+    const bool is_metal = (cm->plan.primary_kind == transcribe::BackendKind::Metal);
+    const auto probe_fa = [&](int head_dim_pad, int n_heads, bool masked) -> bool {
+        if (cm->plan.primary == nullptr || cm->plan.primary_kind == transcribe::BackendKind::Cpu ||
+            cm->plan.primary_kind == transcribe::BackendKind::Accel) {
+            return true;
+        }
+        ggml_backend_dev_t dev = ggml_backend_get_device(cm->plan.primary);
+        if (dev == nullptr) {
+            return true;
+        }
+        ggml_init_params ip   = { 8 * ggml_tensor_overhead(), nullptr, /*no_alloc=*/true };
+        ggml_context *   pctx = ggml_init(ip);
+        if (pctx == nullptr) {
+            return true;
+        }
+        const ggml_type kv_t = (cc->kv_type == TRANSCRIBE_KV_TYPE_F16) ? GGML_TYPE_F16 : GGML_TYPE_F32;
+        const int64_t   T    = 64;
+        ggml_tensor *   q    = ggml_new_tensor_3d(pctx, GGML_TYPE_F32, head_dim_pad, masked ? 1 : T, n_heads);
+        ggml_tensor *   k    = ggml_new_tensor_3d(pctx, kv_t, head_dim_pad, T, n_heads);
+        ggml_tensor *   v    = ggml_new_tensor_3d(pctx, kv_t, head_dim_pad, T, n_heads);
+        ggml_tensor *   m    = masked ? ggml_new_tensor_2d(pctx, GGML_TYPE_F16, T, 1) : nullptr;
+        ggml_tensor *   fa   = ggml_flash_attn_ext(pctx, q, k, v, m, 1.0f, 0.0f, 0.0f);
+        const bool      ok   = fa != nullptr && ggml_backend_dev_supports_op(dev, fa);
+        ggml_free(pctx);
+        return ok;
+    };
+    cc->encoder_use_flash = probe_fa(cm->hparams.enc_head_dim_padded(), cm->hparams.enc_n_heads, /*masked=*/false);
+    cc->decoder_use_flash =
+        !is_metal && probe_fa(cm->hparams.dec_head_dim_padded(), cm->hparams.dec_n_heads, /*masked=*/true);
     transcribe::flash::apply_env_overrides(cc->encoder_use_flash, cc->decoder_use_flash);
 
     *out_ctx = cc.release();
@@ -448,11 +476,12 @@ transcribe_status run(transcribe_session *          session,
 
     // ----- KV cache init -----
     {
-        if (cc->kv_cache.buffer != nullptr && cc->kv_cache.T_enc != T_enc) {
+        const int n_ctx = hp.dec_max_position_embeddings > 0 ? hp.dec_max_position_embeddings : 512;
+        if (cc->kv_cache.buffer != nullptr &&
+            (cc->kv_cache.n_batch != 1 || cc->kv_cache.n_ctx != n_ctx || cc->kv_cache.T_enc != T_enc)) {
             cc->kv_cache.free();
         }
         if (cc->kv_cache.buffer == nullptr) {
-            const int n_ctx      = hp.dec_max_position_embeddings > 0 ? hp.dec_max_position_embeddings : 512;
             ggml_type cache_type = resolved_kv;
             // Default the cache to F32 to match moonshine's reference regime.
             if (cache_type == GGML_TYPE_COUNT) {
@@ -973,6 +1002,14 @@ transcribe_status run_batch(transcribe_session *          session,
     }
 
     // ----- Batched KV cache -----
+    // Free the batched KV cache on exit so multi-slab buffers do not stay
+    // pinned or leak into a subsequent single-shot run().
+    struct BatchKvGuard {
+        MoonshineSession * cc;
+
+        ~BatchKvGuard() { cc->kv_cache.free(); }
+    } batch_kv_guard{ cc };
+
     int max_n_kv = 64;
     while (max_n_kv < max_pos) {
         max_n_kv *= 2;

@@ -21,7 +21,13 @@
 #include <limits>
 
 // Sleef keeps every multiply/add separate unless it asks for an FMA.
-#pragma clang fp contract(off)
+#if defined(__clang__)
+#    pragma clang fp contract(off)
+#elif defined(_MSC_VER)
+#    pragma fp_contract(off)
+#elif defined(__GNUC__)
+#    pragma STDC FP_CONTRACT OFF
+#endif
 
 namespace transcribe::nemotron3_diar::torch_logf {
 

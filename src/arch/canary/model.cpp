@@ -1025,15 +1025,16 @@ transcribe_status run(transcribe_session *          session,
 
     // Init KV cache.
     {
-        if (cc->kv_cache.buffer != nullptr && cc->kv_cache.T_enc != T_enc) {
+        // Decoder self-KV ceiling: the model's trained dec_max_position,
+        // optionally lowered (never raised) by the caller's n_ctx knob.
+        // With the default knob (0) this is exactly dec_max_position, so
+        // in-spec decode is unchanged.
+        const int n_ctx = canary_context_ceiling(cc->n_ctx, cm->hparams);
+        if (cc->kv_cache.buffer != nullptr &&
+            (cc->kv_cache.n_batch != 1 || cc->kv_cache.n_ctx != n_ctx || cc->kv_cache.T_enc != T_enc)) {
             cc->kv_cache.free();
         }
         if (cc->kv_cache.buffer == nullptr) {
-            // Decoder self-KV ceiling: the model's trained dec_max_position,
-            // optionally lowered (never raised) by the caller's n_ctx knob.
-            // With the default knob (0) this is exactly dec_max_position, so
-            // in-spec decode is unchanged.
-            const int n_ctx      = canary_context_ceiling(cc->n_ctx, cm->hparams);
             ggml_type cache_type = resolved_kv;
             if (cache_type == GGML_TYPE_COUNT) {
                 cache_type = GGML_TYPE_F16;
@@ -1779,6 +1780,14 @@ transcribe_status run_batch(transcribe_session *          session,
     if (max_n_kv > n_ctx_cap) {
         max_n_kv = n_ctx_cap;
     }
+
+    // Free the batched KV cache on exit so multi-slab buffers do not stay
+    // pinned or leak into a subsequent single-shot run().
+    struct BatchKvGuard {
+        CanarySession * cc;
+
+        ~BatchKvGuard() { cc->kv_cache.free(); }
+    } batch_kv_guard{ cc };
 
     ggml_type kv_type = (cc->kv_type == TRANSCRIBE_KV_TYPE_F32) ? GGML_TYPE_F32 : GGML_TYPE_F16;
     if (cc->kv_cache.buffer != nullptr &&

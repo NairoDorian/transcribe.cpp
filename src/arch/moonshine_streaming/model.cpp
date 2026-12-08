@@ -861,11 +861,12 @@ transcribe_status ensure_kv_cache_for_T(MoonshineStreamingSession * cc, Moonshin
         resolved_kv = GGML_TYPE_F16;
     }
 
-    if (cc->kv_cache.buffer != nullptr && cc->kv_cache.T_enc != T_enc) {
+    const int n_ctx = hp.dec_max_position_embeddings > 0 ? hp.dec_max_position_embeddings : 512;
+    if (cc->kv_cache.buffer != nullptr &&
+        (cc->kv_cache.n_batch != 1 || cc->kv_cache.n_ctx != n_ctx || cc->kv_cache.T_enc != T_enc)) {
         cc->kv_cache.free();
     }
     if (cc->kv_cache.buffer == nullptr) {
-        const int n_ctx      = hp.dec_max_position_embeddings > 0 ? hp.dec_max_position_embeddings : 512;
         ggml_type cache_type = resolved_kv;
         if (cache_type == GGML_TYPE_COUNT) {
             cache_type = GGML_TYPE_F32;
@@ -2163,6 +2164,14 @@ transcribe_status run_batch(transcribe_session *          session,
     // anyway). The step graph reads only a power-of-two SUB-window of this
     // that grows with n_past (see below) — reading the full capacity every
     // step would dominate the decode and make batching a net loss.
+    // Free the batched KV cache on exit so multi-slab buffers do not stay
+    // pinned or leak into a subsequent single-shot run().
+    struct BatchKvGuard {
+        MoonshineStreamingSession * cc;
+
+        ~BatchKvGuard() { cc->kv_cache.free(); }
+    } batch_kv_guard{ cc };
+
     const int n_ctx_cap = std::min(max_pos, 2048);
     ggml_type kv_type   = GGML_TYPE_F32;
     if (cc->kv_type == TRANSCRIBE_KV_TYPE_F16) {
@@ -2268,7 +2277,6 @@ transcribe_status run_batch(transcribe_session *          session,
                                 "out of memory.");
             return TRANSCRIBE_ERR_OOM;
         }
-        ggml_backend_tensor_set(sb.cross_mask_in, cmask.data(), 0, cmask.size() * sizeof(ggml_fp16_t));
         return TRANSCRIBE_OK;
     };
     if (const transcribe_status st = rebuild_step(kv_window); st != TRANSCRIBE_OK) {
@@ -2298,6 +2306,10 @@ transcribe_status run_batch(transcribe_session *          session,
         ggml_backend_tensor_set(sb.pos_ids_in, pos_buf.data(), 0, n * sizeof(int32_t));
         ggml_backend_tensor_set(sb.kv_idx_in, kvidx_buf.data(), 0, n * sizeof(int64_t));
         ggml_backend_tensor_set(sb.self_mask_in, smask.data(), 0, smask.size() * sizeof(ggml_fp16_t));
+        // Re-upload cross_mask_in every step: ggml_gallocr_free_node frees
+        // scheduler-allocated input slots once their last reader runs, so a
+        // one-shot upload in rebuild_step can be overwritten by intermediates.
+        ggml_backend_tensor_set(sb.cross_mask_in, cmask.data(), 0, cmask.size() * sizeof(ggml_fp16_t));
         if (ggml_backend_sched_graph_compute(cc->sched, sb.graph) != GGML_STATUS_SUCCESS) {
             return TRANSCRIBE_ERR_BACKEND;
         }

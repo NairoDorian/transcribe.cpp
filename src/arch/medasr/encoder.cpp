@@ -29,18 +29,15 @@ namespace {
 
 namespace conf = transcribe::conformer;
 
-// Weight-matmul forcing F32 accumulation for F16 weights. On CUDA, an F16
-// weight takes the cuBLAS COMPUTE_16F path whose accumulator saturates at
-// ~6.5e4 — and medasr's scaled-residual stream (macaron [1.5,0.5] + conv
-// [2.0,1.0]) pushes activations to ~2e6 between blocks, so F16 accum
-// overflows to NaN and every transcript comes back empty. GGML_PREC_F32
-// matches CPU/Metal's always-F32 accumulate. No-op on CPU/Metal and on
-// non-F16 weights (BF16 already COMPUTE_32F; quantized routes through MMQ
-// on CUDA and coopmat2/fp16 on Vulkan, where only subsampling dense_1 sees
-// ~3e4 activations prior to LayerNorm).
-ggml_tensor * mul_mat_f32acc(ggml_context * ctx, ggml_tensor * w, ggml_tensor * x) {
+// Weight-matmul forcing F32 accumulation for F16 weights (CUDA cuBLAS) and all
+// Vulkan matmuls (NVIDIA VK_NV_cooperative_matrix2 has no native F32 mul_mat
+// pipeline and defaults to FP16 accumulation unless GGML_PREC_F32 is set).
+// MedASR's scaled-residual stream (macaron [1.5,0.5] + conv [2.0,1.0]) pushes
+// activations to ~2e6 between blocks, so FP16 accumulation saturates/overflows
+// to NaN and produces empty transcripts.
+ggml_tensor * mul_mat_f32acc(ggml_context * ctx, ggml_tensor * w, ggml_tensor * x, bool is_vulkan = false) {
     ggml_tensor * y = ggml_mul_mat(ctx, w, x);
-    if (w->type == GGML_TYPE_F16) {
+    if (w->type == GGML_TYPE_F16 || is_vulkan) {
         ggml_prec_set_acc(y, GGML_PREC_F32);
     }
     return y;
@@ -60,10 +57,14 @@ ggml_tensor * lasr_layer_norm(ggml_context * ctx, ggml_tensor * x, ggml_tensor *
 
 // Two-linear feed forward with no biases: y = Linear2(SiLU(Linear1(x))).
 // Matches LASR's `LasrEncoderFeedForward` (SiLU activation via hidden_act).
-ggml_tensor * lasr_feed_forward(ggml_context * ctx, ggml_tensor * x, ggml_tensor * up_w, ggml_tensor * down_w) {
-    x = mul_mat_f32acc(ctx, up_w, x);
+ggml_tensor * lasr_feed_forward(ggml_context * ctx,
+                                ggml_tensor *  x,
+                                ggml_tensor *  up_w,
+                                ggml_tensor *  down_w,
+                                bool           is_vulkan) {
+    x = mul_mat_f32acc(ctx, up_w, x, is_vulkan);
     x = ggml_silu(ctx, x);
-    x = mul_mat_f32acc(ctx, down_w, x);
+    x = mul_mat_f32acc(ctx, down_w, x, is_vulkan);
     return x;
 }
 
@@ -98,7 +99,7 @@ ggml_tensor * build_subsampling(ggml_context *            ctx,
 
     // dense_0: Linear(n_mels -> d_model). mul_mat broadcasts over the
     // batch axis (ne[2]).
-    x = mul_mat_f32acc(ctx, ss.dense0_w, x);
+    x = mul_mat_f32acc(ctx, ss.dense0_w, x, is_vulkan);
     if (ss.dense0_b != nullptr) {
         x = ggml_add(ctx, x, ss.dense0_b);
     }
@@ -168,10 +169,10 @@ ggml_tensor * build_subsampling(ggml_context *            ctx,
         constexpr float kDense1Scale    = 1.0f / 256.0f;
         constexpr float kDense1InvScale = 256.0f;
         x                               = ggml_scale(ctx, x, kDense1Scale);
-        x                               = mul_mat_f32acc(ctx, dense1_w, x);
+        x                               = mul_mat_f32acc(ctx, dense1_w, x, true);
         x                               = ggml_scale(ctx, x, kDense1InvScale);
     } else {
-        x = mul_mat_f32acc(ctx, dense1_w, x);
+        x = mul_mat_f32acc(ctx, dense1_w, x, false);
     }
     if (ss.dense1_b != nullptr) {
         x = ggml_add(ctx, x, ss.dense1_b);
@@ -250,6 +251,7 @@ ggml_tensor * build_rope_attn(ggml_context *      ctx,
                               float               rope_theta,
                               int                 rope_max_pos,
                               bool                use_flash,
+                              bool                is_vulkan,
                               ggml_tensor *       attn_pad_mask = nullptr) {
     const int     head_dim = d_model / n_head;
     const float   scale    = 1.0f / std::sqrt(static_cast<float>(head_dim));
@@ -262,9 +264,9 @@ ggml_tensor * build_rope_attn(ggml_context *      ctx,
     const bool flash = use_flash && (attn_pad_mask == nullptr);
 
     // Q/K/V projections (no bias). Outputs [d_model, T, B].
-    ggml_tensor * q = mul_mat_f32acc(ctx, b.attn_q_w, x);
-    ggml_tensor * k = mul_mat_f32acc(ctx, b.attn_k_w, x);
-    ggml_tensor * v = mul_mat_f32acc(ctx, b.attn_v_w, x);
+    ggml_tensor * q = mul_mat_f32acc(ctx, b.attn_q_w, x, is_vulkan);
+    ggml_tensor * k = mul_mat_f32acc(ctx, b.attn_k_w, x, is_vulkan);
+    ggml_tensor * v = mul_mat_f32acc(ctx, b.attn_v_w, x, is_vulkan);
 
     // Reshape Q/K to [head_dim, n_head, T, B] for RoPE rotation. ggml_rope_ext
     // rotates ne[0] (= head_dim) using position lookups on ne[2] (= T).
@@ -318,7 +320,7 @@ ggml_tensor * build_rope_attn(ggml_context *      ctx,
     o = ggml_reshape_3d(ctx, o, d_model, T, Bb);
 
     // Output projection (no bias).
-    o = mul_mat_f32acc(ctx, b.attn_o_w, o);
+    o = mul_mat_f32acc(ctx, b.attn_o_w, o, is_vulkan);
     return o;
 }
 
@@ -341,6 +343,7 @@ ggml_tensor * build_block(ggml_context *           ctx,
                           const MedAsrHParams &    hp,
                           const conf::ConvPolicy & policy,
                           bool                     use_flash,
+                          bool                     is_vulkan,
                           ggml_tensor *            attn_pad_mask,
                           ggml_tensor *            conv_pad_mask,
                           BlockObs *               obs) {
@@ -358,7 +361,7 @@ ggml_tensor * build_block(ggml_context *           ctx,
     // Macaron FF1.
     {
         ggml_tensor * y = lasr_layer_norm(ctx, x, b.norm_ff1_w, ln_eps);
-        y               = lasr_feed_forward(ctx, y, b.ff1_up_w, b.ff1_down_w);
+        y               = lasr_feed_forward(ctx, y, b.ff1_up_w, b.ff1_down_w, is_vulkan);
         x               = scaled_residual(ctx, x, y, ff_w0, ff_w1);
     }
     if (obs != nullptr) {
@@ -368,7 +371,8 @@ ggml_tensor * build_block(ggml_context *           ctx,
     // Self-attention.
     {
         ggml_tensor * y = lasr_layer_norm(ctx, x, b.norm_attn_w, ln_eps);
-        y = build_rope_attn(ctx, y, positions, b, d_model, n_head, rope_th, rope_max, use_flash, attn_pad_mask);
+        y = build_rope_attn(ctx, y, positions, b, d_model, n_head, rope_th, rope_max, use_flash, is_vulkan,
+                            attn_pad_mask);
         x = ggml_add(ctx, x, y);
     }
     if (obs != nullptr) {
@@ -388,7 +392,7 @@ ggml_tensor * build_block(ggml_context *           ctx,
     // Macaron FF2.
     {
         ggml_tensor * y = lasr_layer_norm(ctx, x, b.norm_ff2_w, ln_eps);
-        y               = lasr_feed_forward(ctx, y, b.ff2_up_w, b.ff2_down_w);
+        y               = lasr_feed_forward(ctx, y, b.ff2_up_w, b.ff2_down_w, is_vulkan);
         x               = scaled_residual(ctx, x, y, ff_w0, ff_w1);
     }
     if (obs != nullptr) {
@@ -517,7 +521,7 @@ EncoderBuild build_encoder_graph(ggml_context *        ctx,
         BlockObs   obs{};
         const bool with_obs = (i == 0);
         x = build_block(ctx, x, eb.positions, w.blocks[i], eb.bn_scale_inputs[i], eb.bn_bias_inputs[i], hp, policy,
-                        use_flash, eb.attn_pad_mask_in, eb.conv_pad_mask_in, with_obs ? &obs : nullptr);
+                        use_flash, is_vulkan, eb.attn_pad_mask_in, eb.conv_pad_mask_in, with_obs ? &obs : nullptr);
 
         if (with_obs) {
             // Block 0 sub-steps.
@@ -557,7 +561,7 @@ EncoderBuild build_encoder_graph(ggml_context *        ctx,
     // loop's per-frame argmax).
     {
         ggml_tensor * proj_w = ggml_reshape_2d(ctx, w.ctc_head.proj_w, d_model, hp.ctc_vocab_size);
-        x                    = mul_mat_f32acc(ctx, proj_w, x);
+        x                    = mul_mat_f32acc(ctx, proj_w, x, is_vulkan);
         if (w.ctc_head.proj_b != nullptr) {
             x = ggml_add(ctx, x, w.ctc_head.proj_b);
         }

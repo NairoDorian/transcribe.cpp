@@ -52,6 +52,18 @@ Iris Xe (`Vulkan1`):
   `scripts/bench/compare.py` and moved the fork's paired A/B harness to
   `scripts/bench/ab.py`.
 
+- **Cross-platform & multi-posture verification:** Eliminated all 4 Clang 20
+  Android ARM64 warnings (`transcribe-rnnoise.cpp`, `gigaam/decoder.cpp`,
+  `voxtral_realtime/decoder.cpp`, `canary_qwen/model.cpp`) and 9 MSVC C4312
+  warnings in `tests/api_smoke.c`, added `NO_CMAKE_FIND_ROOT_PATH` for host git
+  detection in cross-compiles, gated `utf8_path_unit`/`tokenizer_smoke`/
+  `smart_turn_smoke`/`sava_smoke` on enabled model sets (`none` 56/56,
+  `minimal-multilingual` 71/71, `full` 83/83, `shared` 6/6 all green), verified
+  Android ARM64 NDK r30 build (670 targets, 7 CPU variants + Vulkan), Python
+  pytest (235/235), TypeScript tests (37/37), `sync-ggml.sh --check` source
+  fidelity, and 4-model Multi-STT concurrent == serial GPU determinism on both
+  CUDA and Vulkan.
+
 ## 2026-11-28 — GPU decoder and streaming speed (Parakeet family, Nemotron, R2T2)
 
 - The Parakeet device decoder (TDT and RNN-T loops, offline and streaming)

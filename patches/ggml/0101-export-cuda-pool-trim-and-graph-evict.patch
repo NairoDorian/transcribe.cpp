@@ -107,7 +107,7 @@ index c014bbe5..4d6eb5c5 100644
  };
  #endif // defined(GGML_USE_VMM)
  
-@@ -6128,6 +6179,45 @@ bool ggml_backend_is_cuda(ggml_backend_t backend) {
+@@ -6128,6 +6179,46 @@ bool ggml_backend_is_cuda(ggml_backend_t backend) {
      return backend != NULL && ggml_guid_matches(backend->guid, ggml_backend_cuda_guid());
  }
  
@@ -143,6 +143,7 @@ index c014bbe5..4d6eb5c5 100644
 +    // Same key ggml_backend_cuda_context::cuda_graph() looks the entry up by.
 +    const void * graph_key = graph->nodes[0];
 +    ggml_backend_cuda_context * cuda_ctx = (ggml_backend_cuda_context *) backend->context;
++    ggml_cuda_set_device(cuda_ctx->device);
 +    cuda_ctx->cuda_graphs.erase(graph_key);
 +#else
 +    GGML_UNUSED(backend);

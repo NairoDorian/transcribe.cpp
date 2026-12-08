@@ -260,7 +260,7 @@ extern "C" {
         GGML_TYPE_Q1_0    = 41,
         GGML_TYPE_Q2_0    = 42,
         GGML_TYPE_F8_E4M3 = 43,
-        // Downstream (transcribe.cpp, patches/ggml/0005): ternary codes with one
+        // Downstream (transcribe.cpp, patches/ggml/0102): ternary codes with one
         // fp16 scale per 128 weights. Parked at a high id so upstream type
         // additions (which take GGML_TYPE_COUNT) never collide with GGUFs that
         // already carry it; ids 44..95 are unassigned.

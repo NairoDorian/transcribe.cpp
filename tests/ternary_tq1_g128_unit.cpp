@@ -21,6 +21,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <limits>
 #include <random>
 #include <string>
 #include <vector>
@@ -90,6 +91,30 @@ void test_pack_roundtrip(std::mt19937 & rng) {
     }
     check(bad == 0, "pack/dequant round trip is exact (" + std::to_string(bad) + " mismatches)");
     check(ggml_row_size(GGML_TYPE_TQ1_G128, 1024) == 4 * 56, "row size is 56 bytes per 256 weights (1.75 bpw)");
+}
+
+void test_quantize_nonfinite() {
+    const int64_t      n = 256;
+    std::vector<float> src(n, 0.25f);
+    src[0]   = std::numeric_limits<float>::quiet_NaN();
+    src[1]   = std::numeric_limits<float>::infinity();
+    src[2]   = -std::numeric_limits<float>::infinity();
+    src[128] = std::numeric_limits<float>::quiet_NaN();
+    src[200] = -0.5f;
+
+    std::vector<uint8_t> packed(ggml_row_size(GGML_TYPE_TQ1_G128, n), 0);
+    ggml_get_type_traits_cpu(GGML_TYPE_TQ1_G128)->from_float(src.data(), packed.data(), n);
+
+    std::vector<float> deq(n, 0.0f);
+    ggml_get_type_traits(GGML_TYPE_TQ1_G128)->to_float(packed.data(), deq.data(), n);
+    bool all_finite = true;
+    for (float v : deq) {
+        if (!std::isfinite(v)) {
+            all_finite = false;
+            break;
+        }
+    }
+    check(all_finite, "from_float handles NaN/Inf without producing non-finite weights");
 }
 
 void test_vec_dot(std::mt19937 & rng) {
@@ -242,6 +267,7 @@ int main() {
     std::mt19937 rng(1234);
     std::fprintf(stderr, "[pack]\n");
     test_pack_roundtrip(rng);
+    test_quantize_nonfinite();
     std::fprintf(stderr, "[vec_dot]\n");
     test_vec_dot(rng);
     std::fprintf(stderr, "[backends]\n");

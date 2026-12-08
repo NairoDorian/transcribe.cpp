@@ -2471,9 +2471,17 @@ void quantize_row_tq1_g128_ref(const float * GGML_RESTRICT x, block_tq1_g128 * G
         for (int g = 0; g < 2; ++g) {
             const float * xg = x + i*QK_K + g*QK_TQ1_G128;
             float amax = 0.0f;
-            for (int j = 0; j < QK_TQ1_G128; ++j) { amax = MAX(amax, fabsf(xg[j])); }
-            const float id = amax ? 1.0f/amax : 0.0f;
-            for (int j = 0; j < QK_TQ1_G128; ++j) { c[j] = (uint8_t)(lroundf(xg[j] * id) + 1); }
+            for (int j = 0; j < QK_TQ1_G128; ++j) {
+                const float av = fabsf(xg[j]);
+                if (isfinite(av) && av > amax) { amax = av; }
+            }
+            const float id = amax > 0.0f ? 1.0f/amax : 0.0f;
+            for (int j = 0; j < QK_TQ1_G128; ++j) {
+                const float v = isfinite(xg[j]) ? xg[j] * id : 0.0f;
+                long q = lroundf(v);
+                if (q < -1) q = -1; else if (q > 1) q = 1;
+                c[j] = (uint8_t)(q + 1);
+            }
             tq1_g128_pack_group(c, y[i].qs + 24*g, y[i].qh + 2*g);
             y[i].d[g] = GGML_FP32_TO_FP16(amax);
         }

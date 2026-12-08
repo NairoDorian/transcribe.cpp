@@ -6211,6 +6211,7 @@ void ggml_backend_cuda_clear_graph(ggml_backend_t backend, const ggml_cgraph * g
     // Same key ggml_backend_cuda_context::cuda_graph() looks the entry up by.
     const void * graph_key = graph->nodes[0];
     ggml_backend_cuda_context * cuda_ctx = (ggml_backend_cuda_context *) backend->context;
+    ggml_cuda_set_device(cuda_ctx->device);
     cuda_ctx->cuda_graphs.erase(graph_key);
 #else
     GGML_UNUSED(backend);

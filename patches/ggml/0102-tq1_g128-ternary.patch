@@ -948,43 +948,48 @@ index f28690f6..41d95b30 100644
      ggml_vk_create_pipeline(device, device->pipeline_get_rows_f32[GGML_TYPE_TQ2_0], "get_rows_tq2_0_f32", get_rows_tq2_0_f32_len, get_rows_tq2_0_f32_data, "main", 3, sizeof(vk_op_binary_push_constants), {1024, 1, 1}, {}, 1);
      ggml_vk_create_pipeline(device, device->pipeline_get_rows_f32[GGML_TYPE_IQ1_S],   "get_rows_iq1_s_f32",   get_rows_iq1_s_f32_len,   get_rows_iq1_s_f32_data,   "main", 3, sizeof(vk_op_binary_push_constants), {1024, 1, 1}, {}, 1);
      ggml_vk_create_pipeline(device, device->pipeline_get_rows_f32[GGML_TYPE_IQ1_M],   "get_rows_iq1_m_f32",   get_rows_iq1_m_f32_len,   get_rows_iq1_m_f32_data,   "main", 3, sizeof(vk_op_binary_push_constants), {1024, 1, 1}, {}, 1);
-@@ -6249,6 +6256,7 @@ vk_pipeline ggml_vk_get_to_fp16(ggml_backend_vk_context * ctx, ggml_type type) {
+@@ -6560,7 +6567,8 @@ vk_pipeline ggml_vk_get_to_fp16(ggml_backend_vk_context * ctx, ggml_type type) {
          case GGML_TYPE_NVFP4:
          case GGML_TYPE_TQ1_0:
          case GGML_TYPE_TQ2_0:
 +        case GGML_TYPE_TQ1_G128:
+         case GGML_TYPE_F8_E4M3:
              break;
          default:
              return nullptr;
-@@ -6314,6 +6322,7 @@ static vk_pipeline ggml_vk_get_dequantize_mul_mat_vec(ggml_backend_vk_context *
+@@ -6626,7 +6634,8 @@ static vk_pipeline ggml_vk_get_dequantize_mul_mat_vec(ggml_backend_vk_context *
          case GGML_TYPE_NVFP4:
          case GGML_TYPE_TQ1_0:
          case GGML_TYPE_TQ2_0:
 +        case GGML_TYPE_TQ1_G128:
+         case GGML_TYPE_F8_E4M3:
              break;
          default:
              return nullptr;
-@@ -6402,6 +6411,7 @@ static vk_pipeline ggml_vk_get_dequantize_mul_mat_vec_id(ggml_backend_vk_context
+@@ -6715,7 +6724,8 @@ static vk_pipeline ggml_vk_get_dequantize_mul_mat_vec_id(ggml_backend_vk_context
          case GGML_TYPE_NVFP4:
          case GGML_TYPE_TQ1_0:
          case GGML_TYPE_TQ2_0:
 +        case GGML_TYPE_TQ1_G128:
+         case GGML_TYPE_F8_E4M3:
              break;
          default:
              return nullptr;
-@@ -16806,6 +16816,7 @@ static bool ggml_backend_vk_device_supports_op(ggml_backend_dev_t dev, const ggm
+@@ -17731,7 +17741,8 @@ static bool ggml_backend_vk_device_supports_op(ggml_backend_dev_t dev, const ggm
                      case GGML_TYPE_NVFP4:
                      case GGML_TYPE_TQ1_0:
                      case GGML_TYPE_TQ2_0:
 +                    case GGML_TYPE_TQ1_G128:
+                     case GGML_TYPE_F8_E4M3:
                          break;
                      default:
                          return false;
-@@ -16912,6 +16923,7 @@ static bool ggml_backend_vk_device_supports_op(ggml_backend_dev_t dev, const ggm
+@@ -17870,7 +17881,8 @@ static bool ggml_backend_vk_device_supports_op(ggml_backend_dev_t dev, const ggm
                      case GGML_TYPE_NVFP4:
                      case GGML_TYPE_TQ1_0:
                      case GGML_TYPE_TQ2_0:
 +                    case GGML_TYPE_TQ1_G128:
+                     case GGML_TYPE_F8_E4M3:
                      case GGML_TYPE_I32:
                          return true;
                      default:
@@ -1315,13 +1320,14 @@ diff --git a/src/ggml-vulkan/vulkan-shaders/vulkan-shaders-gen.cpp b/src/ggml-vu
 index fb99f8f4..eb573f2d 100644
 --- a/src/ggml-vulkan/vulkan-shaders/vulkan-shaders-gen.cpp
 +++ b/src/ggml-vulkan/vulkan-shaders/vulkan-shaders-gen.cpp
-@@ -73,6 +73,7 @@ const std::vector<std::string> type_names = {
+@@ -73,7 +73,8 @@ const std::vector<std::string> type_names = {
      "mxfp4",
      "nvfp4",
      "tq1_0",
 +    "tq1_g128",
      "tq2_0",
      "bf16",
+     "f8_e4m3",
  };
 @@ -794,7 +795,7 @@ void process_shaders() {
      for (const auto& tname : type_names) {

@@ -46,7 +46,7 @@ index c3bc926..dc801ba 100644
  struct ggml_backend_reg_entry {
      ggml_backend_reg_t reg;
      dl_handle_ptr handle;
-@@ -118,58 +130,95 @@ struct ggml_backend_registry {
+@@ -118,61 +130,100 @@ struct ggml_backend_registry {
  
      ggml_backend_registry() {
  #ifdef GGML_USE_CUDA
@@ -68,6 +68,12 @@ index c3bc926..dc801ba 100644
 +            register_backend(ggml_backend_metal_reg());
 +        }
  #endif
+ #ifdef GGML_USE_HRX
+-        register_backend(ggml_backend_hrx_reg());
++        if (reg_allowed("hrx")) {
++            register_backend(ggml_backend_hrx_reg());
++        }
+ #endif // GGML_USE_HRX
  #ifdef GGML_USE_SYCL
 -        register_backend(ggml_backend_sycl_reg());
 +        if (reg_allowed("sycl")) {

@@ -7,14 +7,15 @@ speech gate, noise suppression) that needs no model files, GPU-resident decoding
 lower per-step latency, a language allowlist, two model ports, and a leaner,
 cached build. This page lists what differs from upstream and where each piece is
 documented. The dated history is in [changelog.md](changelog.md); the
-latest whole-fork audit is [audit-2026-11-25.md](audit-2026-11-25.md)
-(previous: [audit-2026-11-17.md](audit-2026-11-17.md)).
+latest whole-fork audit is [audit-2026-12-08.md](audit-2026-12-08.md)
+(previous: [audit-2026-11-25.md](audit-2026-11-25.md),
+[audit-2026-11-17.md](audit-2026-11-17.md)).
 
 | | |
 |---|---|
-| Upstream base | 0.4.2, merged through `a0729fa5` (2026-11-25) |
-| ggml | master `d9fe7bff` (v1.0.0 + one examples-only commit) + upstream patches `00xx` + fork patches `01xx` ([patches/ggml](../../patches/ggml)) |
-| Divergence | 122 fork commits and 35 merges (16 of them from upstream); the public C ABI is additive only (`struct_size`-versioned fields, new entry points) |
+| Upstream base | 0.6.0, merged through `fcdf11ce` (2026-12-08, merge `40637745`) |
+| ggml | master `2ca32666` + upstream patches `0001`–`0006` + fork patches `0101`–`0104` ([patches/ggml](../../patches/ggml)) |
+| Divergence | 159 fork commits and 38 merges on top of `upstream/main`; the public C ABI is additive only (`struct_size`-versioned fields, new entry points) |
 | Consumers | FreeSpeech (`Handy_V2`, desktop Multi-STT on CUDA, tracks `main`), FreeSpeech (Android arm64, Vulkan, pinned revision) |
 | Contract with FreeSpeech | [../freespeech-engine-integration.md](../freespeech-engine-integration.md) |
 | Roadmap | [../plans/2026-11-fork-master-plan.md](../plans/2026-11-fork-master-plan.md) |
@@ -49,7 +50,7 @@ An upstream caller that changes nothing sees these differences:
 | Conformer attention on CUDA (Canary, Cohere, Sortformer, GigaAM) | flash kernel, which CUDA lacks for these shapes, so the op ran on the CPU | probed once per shape; the manual path stays on the GPU | `TRANSCRIBE_FORCE_FLASH=1` |
 | Parakeet-family encoder on a CPU primary | weights in the file layout | ggml's repacked GEMM (CPU_REPACK), about 1.7x faster; not bit-exact, so a word or a comma can differ from upstream | `TRANSCRIBE_NO_CPU_REPACK=1` |
 | GPU memory between runs (Parakeet, Granite, Whisper, Cohere, Qwen3-ASR, ...) | the scheduler stays allocated and KV caches only grow | scheduler and compute context are released after every offline run (`ScratchReleaseGuard`); Granite releases its KV cache per run (upstream's Granite sized its KV window from the longest earlier clip) and Qwen3-ASR trims KV caches larger than 2048 context, while steady-state Whisper/Cohere/Qwen3-ASR KV caches remain warm across normal calls to avoid Vulkan/CUDA reallocation churn | — |
-| `transcribe_version()` | `"0.4.2"` | `"0.4.2 <commit> <branch> <build-time> <backend>"` (the leading field is unchanged) | — |
+| `transcribe_version()` | `"0.6.0"` | `"0.6.0 <commit> <branch> <build-time> <backend>"` (the leading field is unchanged) | — |
 
 Every switch is listed in [../environment-variables.md](../environment-variables.md).
 
@@ -276,8 +277,9 @@ Ship them with any binary.
 
 ## How changes are verified
 
-- `cmake --build build --target transcribe-cli`, `ctest` (73 tests), `cargo test`
-  (79), `scripts/ci/clang-format.sh --check`, and
+- `cmake --build build --target transcribe-cli`, `ctest` (83 tests), `cargo test`
+  (57 across `transcribe-cpp-types`, `transcribe-cpp-sys`, and `transcribe-cpp`),
+  `scripts/ci/clang-format.sh --check`, and
   `cmake -DSRC_DIR=src -P tests/lint_teardown.cmake`.
 - **Transcripts, not just tests.** A change that can touch numerics is A/B'd
   against the previous build on FLEURS and the `samples/` clips, and must come
@@ -288,7 +290,7 @@ Ship them with any binary.
   multi-column verify graph is not bit-identical to plain steps
   (`TRANSCRIBE_R2T2_NO_DRAFT=1` is the parity arm). The method is in
   [../plans/2026-11-fork-master-plan.md](../plans/2026-11-fork-master-plan.md).
-- **Timings are paired.** `scripts/bench/compare.py` interleaves arms; see
+- **Timings are paired.** `scripts/bench/ab.py` interleaves arms; see
   [../pipeline-benchmarks.md](../pipeline-benchmarks.md). Back-to-back suite
   runs drift by up to 18 % and are never cited as an A/B.
 

@@ -5,6 +5,53 @@ the commits that carry the detail; `git show <sha>` has the measurements. Most
 upstream merges are not listed (`git log --merges upstream/main..HEAD`); the
 ones listed carry fork-side merge decisions. Overview: [README.md](README.md).
 
+## 2026-12-08 — upstream v0.6.0 merge and third whole-fork audit
+
+Record: [audit-2026-12-08.md](audit-2026-12-08.md), upstream merge `40637745`
+(`fcdf11ce`, `v0.6.0`: `cohere_v2`, `nemotron3_diar`, `metadata_only`,
+diarization streaming, ggml `2ca32666`), plus comprehensive six-wave audit fixes
+verified across CPU, RTX 4070 CUDA, RTX 4070 Vulkan (`NV_coopmat2v`), and Intel
+Iris Xe (`Vulkan1`):
+
+- **GGML & patches (`0101`–`0104`):** Fixed out-of-bounds mask read in CUDA
+  flash attention (`flash_attn_mask_to_KV_max`, patch `0103`), added missing
+  `ggml_cuda_set_device` in `ggml_backend_cuda_clear_graph` (patch `0101`), and
+  hardened `quantize_row_tq1_g128_ref` against NaN/Inf and extreme scales (patch
+  `0102`).
+- **GPU backend safety:** Added `ggml_backend_event_wait` in
+  `causal_lm::StepPipeline::launch` to close a Vulkan async transfer WAR race;
+  materialized permuted `K`/`V` with `ggml_cont` in `qwen3_asr/encoder.cpp` and
+  `granite_nar/decoder.cpp` to prevent Metal `kernel_flash_attn_ext_pad` OOB GPU
+  reads; re-uploaded `cross_mask_in` every decode step in
+  `moonshine_streaming/model.cpp` (same `ggml_gallocr` clobber fix as PR #290);
+  threaded `is_vulkan` into `medasr/encoder.cpp`'s `mul_mat_f32acc` to force
+  `GGML_PREC_F32` on NVIDIA `VK_NV_cooperative_matrix2` regardless of weight
+  type; hardened Parakeet device decoder sync/event teardown, Metal null
+  `host_buf` fallback, Vulkan event lifetime, and multitalker `stream_graph`
+  cache keys.
+- **Core, C ABI & streaming:** Added `safe_event_free`/`safe_backend_synchronize`
+  (and enforced `ggml_backend_event_free` in `tests/lint_teardown.cmake`),
+  `GGML_MEM_ALIGN` in `GraphArena`, plugin name path-traversal sanitization in
+  `transcribe-arch.cpp`, allowlist & `allowlist_letters` validation, finalize
+  VAD telemetry + `-100.0f` default `audio_level_dbfs` + `COMMIT_ON_FINALIZE`
+  silence fast-path fix + `stream_vad` reset in `transcribe-asr.cpp`, `0xFEFF`
+  BOM exclusion from Arabic alphabet mask, `ggml_dup(view)` guard in graph
+  optimizer, and `plan_audio_chunks` keep-window clamping.
+- **R2T2 & all model families:** Fixed R2T2 latched prompt/vocab forwarding,
+  `kv_prefix_ids` verification, `poll_abort()` placement, `draft_tail` off-by-one
+  and `T_verify <= 8` MMVQ cap, `kv_cache.n`/`head` offset, RFC 3629 UTF-8
+  decoding and zero-alloc `fix_pattern_repeats`, plus `BatchKvGuard` and
+  single-shot KV dimension checks across all 12 batched model families,
+  `cohere_v2` `step_arena` + scaled decoder graph cap, and Whisper
+  `compute_ctx_in_arena`.
+- **Build, bindings, CLI & scripts:** Enforced `TRANSCRIBE_ARCH_DL` CMake
+  preconditions and fixed `smart_turn` plugin sources (verified with live DLL
+  build); made Rust `build.rs` cache atomic with `.last_used` LRU eviction,
+  complete config hashing, stale DLL pruning, and Windows ARM64 `vcvarsall.bat`
+  support; added `serde` derives to `DenoiseParams`; restored upstream
+  `scripts/bench/compare.py` and moved the fork's paired A/B harness to
+  `scripts/bench/ab.py`.
+
 ## 2026-11-28 — GPU decoder and streaming speed (Parakeet family, Nemotron, R2T2)
 
 - The Parakeet device decoder (TDT and RNN-T loops, offline and streaming)

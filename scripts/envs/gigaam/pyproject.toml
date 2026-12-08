@@ -36,8 +36,8 @@ dependencies = [
 # CUDA 13.4 nightly packages share a build date through the lockfile.
 
 [[tool.uv.index]]
-name = "pytorch-nightly-cu134"
-url = "https://download.pytorch.org/whl/nightly/cu134"
+name = "pytorch-nightly-cu135"
+url = "https://download.pytorch.org/whl/nightly/cu135"
 explicit = true
 
 [[tool.uv.index]]
@@ -46,9 +46,9 @@ url = "https://download.pytorch.org/whl/nightly/cpu"
 explicit = true
 
 [tool.uv.sources]
-triton = { index = "pytorch-nightly-cu134", marker = "sys_platform == 'linux'" }
+triton = { index = "pytorch-nightly-cu135", marker = "sys_platform == 'linux'" }
 torch = [
-    { index = "pytorch-nightly-cu134", marker = "sys_platform != 'darwin'" },
+    { index = "pytorch-nightly-cu135", marker = "sys_platform != 'darwin'" },
     { index = "pytorch-nightly-cpu", marker = "sys_platform == 'darwin'" },
 ]
 

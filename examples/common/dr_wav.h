@@ -3832,8 +3832,8 @@ DRWAV_PRIVATE drwav_bool32 drwav_init__internal(drwav* pWav, drwav_chunk_proc on
         translatedFormatTag = drwav_bytes_to_u16_ex(fmt.subFormat + 0, pWav->container);
     }
 
-    /* Some files have unreliable fact counts. Only use RIFF fact counts for Microsoft ADPCM, after the format is known. */
-    if ((pWav->container == drwav_container_riff || pWav->container == drwav_container_rifx) && translatedFormatTag != DR_WAVE_FORMAT_ADPCM) {
+    /* Some files have unreliable fact counts. Only use the declared count for ADPCM in RIFF, RIFX and RF64. */
+    if ((pWav->container == drwav_container_riff || pWav->container == drwav_container_rifx || pWav->container == drwav_container_rf64) && !drwav__is_compressed_format_tag(translatedFormatTag)) {
         sampleCountFromFactChunk = 0;
     }
 
@@ -4620,12 +4620,16 @@ DRWAV_PRIVATE drwav_uint64 drwav__data_chunk_size_rf64(drwav_uint64 dataChunkSiz
 
 DRWAV_PRIVATE drwav_bool32 drwav_preinit_write(drwav* pWav, const drwav_data_format* pFormat, drwav_bool32 isSequential, drwav_write_proc onWrite, drwav_seek_proc onSeek, void* pUserData, const drwav_allocation_callbacks* pAllocationCallbacks)
 {
-    if (pWav == NULL || onWrite == NULL) {
+    if (pWav == NULL || pFormat == NULL || onWrite == NULL) {
         return DRWAV_FALSE;
     }
 
     if (!isSequential && onSeek == NULL) {
         return DRWAV_FALSE; /* <-- onSeek is required when in non-sequential mode. */
+    }
+
+    if (pFormat->channels == 0) {
+        return DRWAV_FALSE;
     }
 
     /* Not currently supporting compressed formats. Will need to add support for the "fact" chunk before we enable this. */
@@ -4718,7 +4722,7 @@ DRWAV_PRIVATE drwav_bool32 drwav_init_write__internal(drwav* pWav, const drwav_d
         runningPos += drwav__write_u32ne_to_le(pWav, initialds64ChunkSize);     /* Size of ds64. */
         runningPos += drwav__write_u64ne_to_le(pWav, initialRiffChunkSize);     /* Size of RIFF. Set to true value at the end. */
         runningPos += drwav__write_u64ne_to_le(pWav, initialDataChunkSize);     /* Size of DATA. Set to true value at the end. */
-        runningPos += drwav__write_u64ne_to_le(pWav, totalSampleCount);         /* Sample count. */
+        runningPos += drwav__write_u64ne_to_le(pWav, totalSampleCount / pFormat->channels);
         runningPos += drwav__write_u32ne_to_le(pWav, 0);                        /* Table length. Always set to zero in our case since we're not doing any other chunks than "DATA". */
     }
 

@@ -60,10 +60,10 @@ jobs:
     steps:
       - uses: actions/checkout@v7.0.1
       - uses: dtolnay/rust-toolchain@stable
-      - uses: actions/setup-node@v7.1.0
+      - uses: actions/setup-node@v7.2.0
         with:
           node-version: 24
-      - uses: astral-sh/setup-uv@v10.4.0
+      - uses: astral-sh/setup-uv@v10.4.2
       - name: Install preflight deps (libclang for cargo xtask bindgen)
         run: sudo apt-get update && sudo apt-get install -y clang libclang-dev
       - name: Assert the tag / dispatch version equals the source tree
@@ -122,7 +122,7 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7.0.1
-      - uses: astral-sh/setup-uv@v10.4.0
+      - uses: astral-sh/setup-uv@v10.4.2
       - name: Validate and build catalog.db
         run: |
           set -euo pipefail
@@ -197,7 +197,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7.0.1
       - uses: dtolnay/rust-toolchain@stable
-      - uses: astral-sh/setup-uv@v10.4.0
+      - uses: astral-sh/setup-uv@v10.4.2
       - name: Install build deps
         run: sudo apt-get update && sudo apt-get install -y cmake ninja-build
       - name: Dry-run transcribe-cpp-types (pure Rust; full verify build)
@@ -320,7 +320,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7.0.1
       - uses: dtolnay/rust-toolchain@stable
-      - uses: astral-sh/setup-uv@v10.4.0  # fetch-canary + the packed-smoke script
+      - uses: astral-sh/setup-uv@v10.4.2  # fetch-canary + the packed-smoke script
       - name: Install build deps
         run: sudo apt-get update && sudo apt-get install -y cmake ninja-build
       - name: Dry-run transcribe-cpp-types (pure Rust; full verify build)
@@ -355,7 +355,7 @@ jobs:
       HF_TOKEN: ${{ secrets.HF_TOKEN }}
     steps:
       - uses: actions/checkout@v7.0.1
-      - uses: astral-sh/setup-uv@v10.4.0
+      - uses: astral-sh/setup-uv@v10.4.2
       - run: brew install ninja
       - name: Build the full xcframework (macOS + iOS device + iOS simulator)
         run: scripts/ci/build_xcframework.sh
@@ -379,10 +379,10 @@ jobs:
       HF_TOKEN: ${{ secrets.HF_TOKEN }}
     steps:
       - uses: actions/checkout@v7.0.1
-      - uses: actions/setup-node@v7.1.0
+      - uses: actions/setup-node@v7.2.0
         with:
           node-version: 24
-      - uses: astral-sh/setup-uv@v10.4.0
+      - uses: astral-sh/setup-uv@v10.4.2
       - run: command -v ninja >/dev/null || brew install ninja
       - name: Build + install a shared libtranscribe (the native-bundle twin)
         run: |
@@ -524,7 +524,7 @@ jobs:
     runs-on: blacksmith-2vcpu-ubuntu-2404
     steps:
       - uses: actions/checkout@v7.0.1
-      - uses: actions/setup-node@v7.1.0
+      - uses: actions/setup-node@v7.2.0
         with:
           node-version: 24
       - uses: actions/download-artifact@v8.0.2
@@ -592,7 +592,7 @@ jobs:
     runs-on: blacksmith-2vcpu-ubuntu-2404
     environment: npm
     steps:
-      - uses: actions/setup-node@v7.1.0
+      - uses: actions/setup-node@v7.2.0
         with:
           node-version: 24
           registry-url: "https://registry.npmjs.org"

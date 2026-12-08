@@ -82,7 +82,7 @@ jobs:
           # nvml_dev: ggml 1.1.0 includes <nvml.h> in ggml-cuda.cu (NVML itself is
           # loaded at runtime from the driver; only the header is needed).
           sub-packages: '["nvcc", "cudart", "cublas", "cublas_dev", "nvml_dev", "thrust", "visual_studio_integration"]'
-      - uses: astral-sh/setup-uv@v10.4.0
+      - uses: astral-sh/setup-uv@v10.4.2
       - uses: ./.github/actions/fetch-canary
         with:
           hf-token: ${{ secrets.HF_TOKEN }}

@@ -15,7 +15,7 @@ set -euo pipefail
 
 # Pinned clang-format. Bump here and reformat the tree in the SAME commit.
 # Fetched through uvx so the result never depends on a locally installed binary.
-CF_VERSION="23.1.2"
+CF_VERSION="23.1.5"
 
 # Paths we never format: vendored upstream trees, and files copied verbatim from
 # upstream (kept byte-identical so future re-syncs stay clean).

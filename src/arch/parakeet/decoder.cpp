@@ -859,6 +859,8 @@ transcribe_status build_host_decoder_weights(const ParakeetModel & model, HostDe
                         out.ctc_head.weight[static_cast<size_t>(r) * d + c];
                 }
             }
+            // Non-BLAS CTC decoding reads only weight_t; release the duplicate row-major copy.
+            std::vector<float>().swap(out.ctc_head.weight);
         }
 #endif
 
@@ -1371,6 +1373,7 @@ struct ParakeetDeviceDecoder {
     ggml_tensor *              x           = nullptr;  // [H] embedding row
     ggml_tensor *              bias        = nullptr;  // [n_token_cls] 0 / -inf: the run's blocked tokens
     bool                       bias_active = false;
+    std::vector<uint8_t>       last_blocked;     // cached mask to avoid redundant uploads/syncs across stream chunks
     int                        n_token_cls = 0;
     int                        n_dur       = 0;  // TDT duration classes, 0 for RNN-T
 
@@ -1443,9 +1446,12 @@ struct ParakeetDeviceDecoder {
     }
 
     ~ParakeetDeviceDecoder() {
+        if (backend != nullptr) {
+            safe_backend_synchronize(backend);
+        }
         free_capacity();
         if (col_event != nullptr) {
-            ggml_backend_event_free(col_event);
+            safe_event_free(col_event);
         }
         if (host_buf != nullptr) {
             safe_buffer_free(host_buf);
@@ -1597,6 +1603,17 @@ bool device_ensure_capacity(ParakeetDeviceDecoder & d, int T, int W) {
         d.free_capacity();
         return false;
     }
+    if (W > 1 && d.jw.graph != nullptr) {
+        for (int k = 0; k < ggml_graph_n_nodes(d.jw.graph); ++k) {
+            if (!ggml_backend_supports_op(d.backend, ggml_graph_node(d.jw.graph, k))) {
+                log_msg(TRANSCRIBE_LOG_LEVEL_WARN,
+                        "parakeet decoder: device backend cannot run %s in W=%d joint; falling back to CPU",
+                        ggml_op_desc(ggml_graph_node(d.jw.graph, k)), W);
+                d.free_capacity();
+                return false;
+            }
+        }
+    }
     // Frames past an utterance's end are never gathered; keep them finite.
     ggml_backend_buffer_clear(d.ej_buf, 0);
     d.cap = new_cap;
@@ -1604,25 +1621,55 @@ bool device_ensure_capacity(ParakeetDeviceDecoder & d, int T, int W) {
     return true;
 }
 
-// Upload `T` encoder frames and project them (async; the first joint step's
-// synchronize completes it). `enc_out` must stay valid until then.
+// Backends with no pinned host buffer (notably Metal, whose async transfers
+// require VM-page-aligned buffers via newBufferWithBytesNoCopy) use synchronous
+// transfers so sub-page staging slices never trip backend alignment assertions.
+inline void device_tensor_set(const ParakeetDeviceDecoder & d,
+                              ggml_tensor *                 t,
+                              const void *                  data,
+                              size_t                        offset,
+                              size_t                        size) {
+    if (d.host_buf != nullptr) {
+        ggml_backend_tensor_set_async(d.backend, t, data, offset, size);
+    } else {
+        ggml_backend_tensor_set(t, data, offset, size);
+    }
+}
+
+inline void device_tensor_get(const ParakeetDeviceDecoder & d,
+                              const ggml_tensor *           t,
+                              void *                        data,
+                              size_t                        offset,
+                              size_t                        size) {
+    if (d.host_buf != nullptr) {
+        ggml_backend_tensor_get_async(d.backend, t, data, offset, size);
+    } else {
+        ggml_backend_tensor_get(t, data, offset, size);
+    }
+}
+
+// Upload `T` encoder frames and project them (async when pinned host memory is
+// available; the first joint step's synchronize completes it). `enc_out` must
+// stay valid until then.
 bool device_begin_frames(ParakeetDeviceDecoder & d, const float * enc_out, int T, int W) {
     if (!device_ensure_capacity(d, T, W)) {
         return false;
     }
     d.T          = T;
     d.last_joint = nullptr;
-    ggml_backend_tensor_set_async(d.backend, d.enc_in, enc_out, 0,
-                                  static_cast<size_t>(T) * static_cast<size_t>(d.d_enc) * sizeof(float));
+    device_tensor_set(d, d.enc_in, enc_out, 0, static_cast<size_t>(T) * static_cast<size_t>(d.d_enc) * sizeof(float));
     return ggml_backend_graph_compute_async(d.backend, d.enc_graph) == GGML_STATUS_SUCCESS;
 }
 
 // The run's blocked tokens as the argmax bias (argmax_range_masked's mask).
-// Uploads only when a mask is set or one has to be cleared; synchronizes then,
-// so the host vector may be reused.
+// Uploads only when the active mask actually changed since the last upload;
+// synchronizes then so the temporary host vector may be freed safely.
 void device_set_mask(ParakeetDeviceDecoder & d, const std::vector<uint8_t> * blocked) {
     const bool active = blocked != nullptr && !blocked->empty();
     if (!active && !d.bias_active) {
+        return;
+    }
+    if (active && d.bias_active && *blocked == d.last_blocked) {
         return;
     }
     std::vector<float> bias(static_cast<size_t>(d.n_token_cls), 0.0f);
@@ -1634,9 +1681,14 @@ void device_set_mask(ParakeetDeviceDecoder & d, const std::vector<uint8_t> * blo
             }
         }
     }
-    ggml_backend_tensor_set_async(d.backend, d.bias, bias.data(), 0, bias.size() * sizeof(float));
+    device_tensor_set(d, d.bias, bias.data(), 0, bias.size() * sizeof(float));
     ggml_backend_synchronize(d.backend);
     d.bias_active = active;
+    if (active) {
+        d.last_blocked = *blocked;
+    } else {
+        d.last_blocked.clear();
+    }
 }
 
 // Committed slot <- the given state (zeros when null).
@@ -1649,8 +1701,8 @@ void device_load_state(ParakeetDeviceDecoder & d, const LstmState * state) {
         float * c = h + H;
         std::memcpy(h, state != nullptr ? state->h[static_cast<size_t>(l)].data() : d.zeros.data(), hb);
         std::memcpy(c, state != nullptr ? state->c[static_cast<size_t>(l)].data() : d.zeros.data(), hb);
-        ggml_backend_tensor_set_async(d.backend, d.Sh[0][l], h, 0, hb);
-        ggml_backend_tensor_set_async(d.backend, d.Sc[0][l], c, 0, hb);
+        device_tensor_set(d, d.Sh[0][l], h, 0, hb);
+        device_tensor_set(d, d.Sc[0][l], c, 0, hb);
     }
 }
 
@@ -1660,8 +1712,8 @@ void device_store_state(ParakeetDeviceDecoder & d, LstmState & state) {
     const size_t hb = H * sizeof(float);
     for (int l = 0; l < d.L; ++l) {
         float * h = d.state_pin + static_cast<size_t>(2 * l) * H;
-        ggml_backend_tensor_get_async(d.backend, d.Sh[d.committed][l], h, 0, hb);
-        ggml_backend_tensor_get_async(d.backend, d.Sc[d.committed][l], h + H, 0, hb);
+        device_tensor_get(d, d.Sh[d.committed][l], h, 0, hb);
+        device_tensor_get(d, d.Sc[d.committed][l], h + H, 0, hb);
     }
     ggml_backend_synchronize(d.backend);
     for (int l = 0; l < d.L; ++l) {
@@ -1680,7 +1732,7 @@ bool device_pred(ParakeetDeviceDecoder & d, int last_token) {
         std::memcpy(d.x_pin, d.embed + static_cast<size_t>(last_token) * static_cast<size_t>(d.H),
                     static_cast<size_t>(d.H) * sizeof(float));
     }
-    ggml_backend_tensor_set_async(d.backend, d.x, d.x_pin, 0, static_cast<size_t>(d.H) * sizeof(float));
+    device_tensor_set(d, d.x, d.x_pin, 0, static_cast<size_t>(d.H) * sizeof(float));
     return ggml_backend_graph_compute_async(d.backend, d.pg[d.committed]) == GGML_STATUS_SUCCESS;
 }
 
@@ -1694,13 +1746,13 @@ bool device_joint_launch(ParakeetDeviceDecoder & d, int step, int n) {
         d.idx_pin[k] = std::min(step + k, d.T - 1);
     }
     const ParakeetDeviceDecoder::Joint & j = n > 1 ? d.jw : d.j1;
-    ggml_backend_tensor_set_async(d.backend, j.idx, d.idx_pin, 0, static_cast<size_t>(n) * sizeof(int32_t));
+    device_tensor_set(d, j.idx, d.idx_pin, 0, static_cast<size_t>(n) * sizeof(int32_t));
     if (ggml_backend_graph_compute_async(d.backend, j.graph) != GGML_STATUS_SUCCESS) {
         return false;
     }
-    ggml_backend_tensor_get_async(d.backend, j.tok, d.tok_pin, 0, static_cast<size_t>(n) * sizeof(int32_t));
+    device_tensor_get(d, j.tok, d.tok_pin, 0, static_cast<size_t>(n) * sizeof(int32_t));
     if (j.dur != nullptr) {
-        ggml_backend_tensor_get_async(d.backend, j.dur, d.dur_pin, 0, static_cast<size_t>(n) * sizeof(int32_t));
+        device_tensor_get(d, j.dur, d.dur_pin, 0, static_cast<size_t>(n) * sizeof(int32_t));
     }
     d.last_joint = &j;
     return true;
@@ -1714,13 +1766,12 @@ void device_joint_wait(ParakeetDeviceDecoder & d) {
 
 // Queue the copy of column k's token logits (of the last joint call) into
 // d.col_pin, for the emitted token's confidence, and mark its end with
-// col_event. No synchronize: device_wait_token_logits (or the next
-// synchronize) completes it, and it reads the logits before any later graph on
-// the stream overwrites them.
+// col_event. No synchronize: device_wait_token_logits completes it, and it
+// reads the logits before any later graph on the stream overwrites them.
 void device_fetch_token_logits(ParakeetDeviceDecoder & d, int k) {
     const ParakeetDeviceDecoder::Joint & j = *d.last_joint;
-    ggml_backend_tensor_get_async(d.backend, j.logits, d.col_pin, static_cast<size_t>(k) * j.logits->nb[1],
-                                  static_cast<size_t>(d.n_token_cls) * sizeof(float));
+    device_tensor_get(d, j.logits, d.col_pin, static_cast<size_t>(k) * j.logits->nb[1],
+                      static_cast<size_t>(d.n_token_cls) * sizeof(float));
     if (!d.col_event_tried) {
         d.col_event_tried = true;
         if (ggml_backend_dev_t dev = ggml_backend_get_device(d.backend)) {
@@ -1730,6 +1781,15 @@ void device_fetch_token_logits(ParakeetDeviceDecoder & d, int k) {
     if (d.col_event != nullptr) {
         ggml_backend_event_record(d.col_event, d.backend);
     }
+}
+
+// Synchronous column read without recording col_event (used by phrase-boost
+// reranking so Vulkan's submitted-event pool is never leaked without a wait).
+void device_fetch_token_logits_sync(ParakeetDeviceDecoder & d, int k) {
+    const ParakeetDeviceDecoder::Joint & j = *d.last_joint;
+    device_tensor_get(d, j.logits, d.col_pin, static_cast<size_t>(k) * j.logits->nb[1],
+                      static_cast<size_t>(d.n_token_cls) * sizeof(float));
+    ggml_backend_synchronize(d.backend);
 }
 
 // Waits until d.col_pin holds the last fetched column. With an event this
@@ -1808,11 +1868,29 @@ int device_boosted_token(ParakeetDeviceDecoder &         d,
     if (boost == nullptr || boost->empty() || boost_state == transcribe::PhraseBoost::root || pred_token == blank_id) {
         return pred_token;
     }
-    device_fetch_token_logits(d, col);
-    ggml_backend_synchronize(d.backend);
+    device_fetch_token_logits_sync(d, col);
     *logits_ready = true;
     return boost_rerank(d.col_pin, d.n_token_cls, blank_id, blocked_tokens, *boost, boost_state, scratch);
 }
+
+// Ensures any async DMA / compute queued on d.backend (and any recorded
+// col_event) finishes before returning on early errors or zero-iteration loops.
+struct DeviceDecodeSyncGuard {
+    ParakeetDeviceDecoder & d;
+    bool                    active = true;
+
+    ~DeviceDecodeSyncGuard() noexcept {
+        if (active) {
+            if (d.col_event != nullptr) {
+                try {
+                    ggml_backend_event_synchronize(d.col_event);
+                } catch (...) {
+                }
+            }
+            safe_backend_synchronize(d.backend);
+        }
+    }
+};
 
 // TDT greedy decode on the device: decode_tdt_greedy's loop, line for line,
 // with device steps in place of the CPU graphs.
@@ -1829,11 +1907,12 @@ transcribe_status decode_tdt_greedy_device(const HostDecoderWeights &      w,
     const int batch_W     = resolve_device_joint_w(/*default_w=*/1);
 
     const int64_t t_begin = ggml_time_us();
+    device_set_mask(d, blocked_tokens);
+    DeviceDecodeSyncGuard sync_guard{ d };
     if (!device_begin_frames(d, enc_out, T_enc, batch_W)) {
         return TRANSCRIBE_ERR_BACKEND;
     }
     device_load_state(d, nullptr);
-    device_set_mask(d, blocked_tokens);
 
     std::vector<float> scratch_probs;
     int                win_base  = 0;
@@ -1938,9 +2017,14 @@ transcribe_status decode_tdt_greedy_device(const HostDecoderWeights &      w,
         }
     }
     if (pending >= 0) {  // the last emission's logits
-        ggml_backend_synchronize(d.backend);
+        device_wait_token_logits(d);
         out_tokens[static_cast<size_t>(pending)].p = token_confidence(d.col_pin, n_token_cls, scratch_probs);
     }
+    if (iter == 0) {
+        // Zero iterations: drain async enc_out / state uploads before returning.
+        ggml_backend_synchronize(d.backend);
+    }
+    sync_guard.active = false;
 
     log_msg(TRANSCRIBE_LOG_LEVEL_DEBUG,
             "decoder (device): %d iters, %d tokens, T_enc=%d  total=%.1f ms  per_iter=%.0f us", iter,
@@ -1973,11 +2057,12 @@ transcribe_status decode_rnnt_greedy_device(const HostDecoderWeights &      w,
     const int blank_id    = w.blank_id;
 
     const int64_t t_begin = ggml_time_us();
+    device_set_mask(d, blocked_tokens);
+    DeviceDecodeSyncGuard sync_guard{ d };
     if (!device_begin_frames(d, enc_out, T_enc, batch_W)) {
         return TRANSCRIBE_ERR_BACKEND;
     }
     device_load_state(d, state_io);
-    device_set_mask(d, blocked_tokens);
 
     std::vector<float> scratch_probs;
     int                win_base  = 0;
@@ -2059,8 +2144,11 @@ transcribe_status decode_rnnt_greedy_device(const HostDecoderWeights &      w,
         }
     }
     if (pending >= 0) {  // the last emission's logits
-        ggml_backend_synchronize(d.backend);
+        device_wait_token_logits(d);
         out_tokens[static_cast<size_t>(pending)].p = token_confidence(d.col_pin, n_token_cls, scratch_probs);
+    }
+    if (iter == 0) {
+        ggml_backend_synchronize(d.backend);
     }
 
     if (iter >= max_iters) {
@@ -2070,6 +2158,7 @@ transcribe_status decode_rnnt_greedy_device(const HostDecoderWeights &      w,
     if (state_io != nullptr) {
         device_store_state(d, *state_io);
     }
+    sync_guard.active = false;
     if (last_token_io != nullptr) {
         *last_token_io = last_token;
     }
@@ -2116,13 +2205,16 @@ ParakeetDeviceDecoder * parakeet_device_decoder_new(const HostDecoderWeights & w
     // Pinned staging: x, frame indices, token / duration decisions, one
     // column of token logits, the LSTM state.
     {
-        const size_t f    = sizeof(float);
-        const size_t i32  = sizeof(int32_t);
-        const size_t n_x  = static_cast<size_t>(d->H);
-        const size_t n_c  = static_cast<size_t>(d->n_token_cls);
-        const size_t n_s  = static_cast<size_t>(2 * d->L * d->H);
-        const size_t w_i  = static_cast<size_t>(k_max_device_window);
-        const size_t sz   = n_x * f + 3 * w_i * i32 + n_c * f + n_s * f + 64;
+        const size_t f       = sizeof(float);
+        const size_t i32     = sizeof(int32_t);
+        const size_t n_x     = static_cast<size_t>(d->H);
+        const size_t n_c     = static_cast<size_t>(d->n_token_cls);
+        const size_t n_s     = static_cast<size_t>(2 * d->L * d->H);
+        const size_t w_i     = static_cast<size_t>(k_max_device_window);
+        auto         round16 = [](size_t n) {
+            return (n + 15) & ~static_cast<size_t>(15);
+        };
+        const size_t sz   = round16(n_x * f) + 3 * round16(w_i * i32) + round16(n_c * f) + round16(n_s * f) + 16;
         uint8_t *    base = nullptr;
         if (ggml_backend_buffer_type_t hbt = ggml_backend_dev_host_buffer_type(dev)) {
             d->host_buf = ggml_backend_buft_alloc_buffer(hbt, sz);
@@ -2131,11 +2223,12 @@ ParakeetDeviceDecoder * parakeet_device_decoder_new(const HostDecoderWeights & w
             base = static_cast<uint8_t *>(ggml_backend_buffer_get_base(d->host_buf));
         } else {
             d->host_fallback.assign(sz, 0);
-            base = d->host_fallback.data();
+            const uintptr_t raw = reinterpret_cast<uintptr_t>(d->host_fallback.data());
+            base                = reinterpret_cast<uint8_t *>((raw + 15) & ~static_cast<uintptr_t>(15));
         }
-        auto take = [&base](size_t bytes) {
+        auto take = [&base, &round16](size_t bytes) {
             uint8_t * p = base;
-            base += (bytes + 15) & ~static_cast<size_t>(15);
+            base += round16(bytes);
             return p;
         };
         d->x_pin     = reinterpret_cast<float *>(take(n_x * f));
@@ -2304,7 +2397,7 @@ void parakeet_device_decoder_trim(ParakeetDeviceDecoder * d) noexcept {
     // 2048 encoder frames ~ 164 s at 80 ms: ~13 MB of frame buffers kept for
     // the common case, released for long-form inputs.
     if (d != nullptr && d->cap > 2048) {
-        ggml_backend_synchronize(d->backend);
+        safe_backend_synchronize(d->backend);
         d->free_capacity();
     }
 }
@@ -2942,6 +3035,8 @@ transcribe_status decode_rnnt_greedy_streaming(const HostDecoderWeights &      w
             if (dec_graph->pg->ready && dec_graph->jg->ready) {
                 dec_graph->nt    = nt;
                 dec_graph->ready = true;
+            } else {
+                dec_graph->reset();
             }
         }
         if (dec_graph->ready) {

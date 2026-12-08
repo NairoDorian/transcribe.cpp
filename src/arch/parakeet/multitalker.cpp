@@ -315,6 +315,9 @@ static transcribe_status run_streaming_passes(ParakeetSession *             pc,
     }
     enc_us += ggml_time_us() - t_enc_start;
 
+    // Release the cached streaming graph before freeing per-speaker caches so
+    // it never retains dangling tensor pointers to freed speaker buffers.
+    pc->stream_graph.reset();
     // Build per-speaker results from the accumulated raw tokens, with
     // step_at_emit remapped from the gathered timeline to absolute
     // encoder frames through the fed-chunk list.

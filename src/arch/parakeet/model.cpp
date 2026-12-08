@@ -718,6 +718,9 @@ transcribe_status load_weights(Loader & loader, const transcribe_model_load_para
     m->cpu_repack_buffer = transcribe::load_common::alloc_cpu_repack_weights(
         m->plan, m->ctx_meta,
         [](const ggml_tensor * t) {
+            if (!ggml_is_quantized(t->type)) {
+                return false;
+            }
             const char * n = ggml_get_name(t);
             if (std::strcmp(n, "enc.pre_encode.out.weight") == 0) {
                 return true;
@@ -1087,14 +1090,15 @@ static transcribe_status resolve_language_block_mask(const ParakeetModel *      
                                                      const transcribe_run_params * params,
                                                      std::vector<uint8_t> &        mask) {
     mask.clear();
-    if (params == nullptr || params->language != nullptr || params->n_allowed_languages <= 0 ||
-        params->allowed_languages == nullptr) {
+    if (params == nullptr ||
+        (params->language != nullptr && params->language[0] != '\0' && std::strcmp(params->language, "auto") != 0) ||
+        params->n_allowed_languages <= 0 || params->allowed_languages == nullptr) {
         return TRANSCRIBE_OK;
     }
     if (!transcribe::has_feature(pm, TRANSCRIBE_FEATURE_LANGUAGE_ALLOWLIST)) {
         return TRANSCRIBE_ERR_UNSUPPORTED_LANGUAGE;
     }
-    const bool               has_tags = pm->lang_tag_ids.size() >= 2;
+    const bool               has_tags = pm->hparams.head_kind == HeadKind::RNNT && pm->lang_tag_ids.size() >= 2;
     std::vector<std::string> advertised;
     for (int j = 0; pm->caps.languages != nullptr && j < pm->caps.n_languages; ++j) {
         if (pm->caps.languages[j] != nullptr) {
@@ -1141,14 +1145,18 @@ static transcribe_status resolve_language_block_mask(const ParakeetModel *      
     mask.assign(static_cast<size_t>(std::max(n_tok, 0)), 0);
     bool any_blocked = false;
     if (restrict_tags) {
-        any_blocked = true;
+        bool any_tag_blocked = false;
         for (size_t k = 0; k < pm->lang_tag_ids.size(); ++k) {
             if (tag_allowed[k] == 0) {
                 mask[static_cast<size_t>(pm->lang_tag_ids[k])] = 1;
+                any_tag_blocked                                = true;
             }
         }
-        for (const int id : pm->lang_tag_opener_ids) {
-            mask[static_cast<size_t>(id)] = 1;
+        if (any_tag_blocked) {
+            any_blocked = true;
+            for (const int id : pm->lang_tag_opener_ids) {
+                mask[static_cast<size_t>(id)] = 1;
+            }
         }
     }
     bool                                   alphabet_usable = false;
@@ -1156,10 +1164,10 @@ static transcribe_status resolve_language_block_mask(const ParakeetModel *      
         transcribe::lang::build_alphabet_filter(requested, alphabet_usable, unknown);
     if (alphabet_usable && transcribe::lang::letters_restricted(params)) {
         for (int id = 0; id < n_tok; ++id) {
-            if (mask[static_cast<size_t>(id)] != 0 || pm->tok.is_strippable_special(id)) {
+            if (mask[static_cast<size_t>(id)] != 0 || is_strippable_special(pm->tok, id)) {
                 continue;  // specials (tags, <unk>, …) are not text
             }
-            if (!alphabet.allows(pm->tok.token(id))) {
+            if (!alphabet.allows(pm->tok.decode(&id, 1))) {
                 mask[static_cast<size_t>(id)] = 1;
                 any_blocked                   = true;
             }
@@ -1637,10 +1645,7 @@ transcribe_status run_one_shot_inner(ParakeetSession *             pc,
     // so releasing here lets CUDA's caching allocator reuse freed blocks on the
     // next run() rather than growing the cache (GPU memory leak on Windows).
     auto cleanup_gpu = [&]() {
-        if (pc->sched != nullptr) {
-            safe_sched_free(pc->sched);
-            pc->sched = nullptr;
-        }
+        pc->release_scratch();
     };
 
     ggml_backend_sched_reset(pc->sched);
@@ -2162,7 +2167,7 @@ transcribe_status run_longform(ParakeetSession *             pc,
     std::vector<transcribe_session::TokenEntry>   tokens;
     std::vector<transcribe_session::WordEntry>    words;
     std::vector<transcribe_session::SegmentEntry> segs;
-    std::string                                   text, raw;
+    std::string                                   text, raw, detected_lang;
     int64_t                                       t_mel = 0, t_enc = t_vad_us, t_dec = 0;
     for (size_t j = 0; j < segments.size(); ++j) {
         if (pc->poll_abort()) {
@@ -2217,17 +2222,21 @@ transcribe_status run_longform(ParakeetSession *             pc,
         if (!pc->raw_text.empty()) {
             raw += (raw.empty() ? "" : " ") + pc->raw_text;
         }
+        if (detected_lang.empty() && !pc->detected_language.empty()) {
+            detected_lang = pc->detected_language;
+        }
     }
 
     pc->clear_result();
-    pc->tokens      = std::move(tokens);
-    pc->words       = std::move(words);
-    pc->segments    = std::move(segs);
-    pc->full_text   = std::move(text);
-    pc->raw_text    = std::move(raw);
-    pc->t_mel_us    = t_mel;
-    pc->t_encode_us = t_enc;
-    pc->t_decode_us = t_dec;
+    pc->tokens            = std::move(tokens);
+    pc->words             = std::move(words);
+    pc->segments          = std::move(segs);
+    pc->full_text         = std::move(text);
+    pc->raw_text          = std::move(raw);
+    pc->detected_language = std::move(detected_lang);
+    pc->t_mel_us          = t_mel;
+    pc->t_encode_us       = t_enc;
+    pc->t_decode_us       = t_dec;
     if (!pc->segments.empty()) {
         elide_timestamps(pc, pm, params);
         pc->has_result = true;
@@ -3034,6 +3043,8 @@ transcribe_status emit_streaming_chunk(ParakeetSession * pc,
 
     auto &     graph_cache = pc->stream_graph;
     const bool reuse_graph = !dump_on && graph_cache.ready && pc->compute_ctx != nullptr && pc->sched != nullptr &&
+                             graph_cache.caches_buffer == pc->stream_caches.buffer &&
+                             graph_cache.pos_proj_buffer == pc->stream_caches.pos_proj_buf &&
                              graph_cache.n_mel_chunk_frames == n_mel_chunk_frames &&
                              graph_cache.drop_extra_pre_encoded == drop_extra_pre_encoded &&
                              graph_cache.pos_proj_len == cache_io.pos_proj_len &&
@@ -3115,6 +3126,8 @@ transcribe_status emit_streaming_chunk(ParakeetSession * pc,
             graph_cache.time_out               = cache_io.time_out;
             graph_cache.k_out                  = cache_io.k_out;
             graph_cache.v_out                  = cache_io.v_out;
+            graph_cache.caches_buffer          = pc->stream_caches.buffer;
+            graph_cache.pos_proj_buffer        = pc->stream_caches.pos_proj_buf;
             graph_cache.n_mel_chunk_frames     = n_mel_chunk_frames;
             graph_cache.drop_extra_pre_encoded = drop_extra_pre_encoded;
             graph_cache.pos_proj_len           = cache_io.pos_proj_len;
@@ -3259,6 +3272,9 @@ transcribe_status emit_streaming_chunk(ParakeetSession * pc,
                                     (ko != nullptr && ko->buffer != nullptr && vo != nullptr && vo->buffer != nullptr) :
                                     (ch != nullptr && ch->buffer != nullptr);
         if (!attn_ok || tm == nullptr || tm->buffer == nullptr) {
+            if (i > 0) {
+                ggml_backend_synchronize(rot_be);
+            }
             log_msg(TRANSCRIBE_LOG_LEVEL_ERROR,
                     "parakeet stream: cache_out unallocated at layer %d "
                     "(att_context_right=%d) — builder bug",
@@ -3977,6 +3993,16 @@ transcribe_status resolve_cache_aware_stream_geom(const ParakeetModel *         
 // Pre-flight: validate caller extension fields without mutating state.
 // Called by the dispatcher before clear_result, so a rejection leaves the
 // previous snapshot intact. stream_begin re-runs the same resolvers.
+transcribe_status run_validate(const transcribe_session * session, const transcribe_run_params * params) {
+    const auto * pc = static_cast<const ParakeetSession *>(session);
+    const auto * pm = static_cast<const ParakeetModel *>(pc->model);
+    if (pm == nullptr || pm->plan.scheduler_list.empty()) {
+        return TRANSCRIBE_ERR_INVALID_ARG;
+    }
+    std::vector<uint8_t> language_block_mask;
+    return resolve_language_block_mask(pm, params, language_block_mask);
+}
+
 transcribe_status stream_validate(const transcribe_session *       session,
                                   const transcribe_run_params *    run_params,
                                   const transcribe_stream_params * stream_params) {
@@ -4450,10 +4476,7 @@ transcribe_status stream_finalize(transcribe_session * session, transcribe_strea
     }
 
     auto cleanup_gpu = [&]() {
-        if (pc->sched != nullptr) {
-            safe_sched_free(pc->sched);
-            pc->sched = nullptr;
-        }
+        pc->release_scratch();
     };
 
     const int prev_n_tokens = static_cast<int>(pc->raw_tokens.size());
@@ -4589,10 +4612,7 @@ transcribe_status stream_finalize(transcribe_session * session, transcribe_strea
 
 void stream_reset(transcribe_session * session) {
     auto * pc = static_cast<ParakeetSession *>(session);
-    if (pc->sched != nullptr) {
-        safe_sched_free(pc->sched);
-        pc->sched = nullptr;
-    }
+    pc->release_scratch();
     pc->stream_pcm_buffer.clear();  // keep the allocation
     pc->stream_audio_input_samples = 0;
     pc->stream_dec_state.dec_graph.reset();
@@ -4637,6 +4657,7 @@ extern const Arch arch = {
     /* .stream_finalize  = */ stream_finalize,
     /* .stream_reset     = */ stream_reset,
     /* .accepts_ext_kind = */ accepts_ext_kind,
+    /* .run_validate     = */ run_validate,
 };
 
 }  // namespace transcribe::parakeet

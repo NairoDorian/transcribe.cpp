@@ -331,12 +331,14 @@ struct ParakeetStreamingGraph {
     std::vector<ggml_tensor *> k_out;
     std::vector<ggml_tensor *> v_out;
 
-    int  n_mel_chunk_frames     = -1;
-    int  drop_extra_pre_encoded = -1;
-    int  pos_proj_len           = -1;
-    int  kv_type                = -1;
-    bool spk_supervision        = false;
-    bool ready                  = false;
+    ggml_backend_buffer_t caches_buffer          = nullptr;
+    ggml_backend_buffer_t pos_proj_buffer        = nullptr;
+    int                   n_mel_chunk_frames     = -1;
+    int                   drop_extra_pre_encoded = -1;
+    int                   pos_proj_len           = -1;
+    int                   kv_type                = -1;
+    bool                  spk_supervision        = false;
+    bool                  ready                  = false;
 
     void reset() {
         graph                  = nullptr;
@@ -347,6 +349,8 @@ struct ParakeetStreamingGraph {
         spk_mask_in            = nullptr;
         bg_mask_in             = nullptr;
         out                    = nullptr;
+        caches_buffer          = nullptr;
+        pos_proj_buffer        = nullptr;
         n_mel_chunk_frames     = -1;
         drop_extra_pre_encoded = -1;
         pos_proj_len           = -1;

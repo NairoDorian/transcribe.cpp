@@ -379,18 +379,20 @@ bool flash_probe(const char * backend, int head_dim, int n_head, bool per_head_m
     if (dev != nullptr) {
         ggml_init_params ip   = { 8 * ggml_tensor_overhead(), nullptr, /*no_alloc=*/true };
         ggml_context *   pctx = ggml_init(ip);
-        const int64_t    T    = 256;  // any encoder length; mask rows already padded
-        ggml_tensor *    q    = ggml_new_tensor_3d(pctx, GGML_TYPE_F32, head_dim, T, n_head);
-        ggml_tensor *    k    = ggml_new_tensor_3d(pctx, GGML_TYPE_F16, head_dim, T, n_head);
-        ggml_tensor *    v    = ggml_new_tensor_3d(pctx, GGML_TYPE_F16, head_dim, T, n_head);
-        ggml_tensor *    m    = per_head_mask ? ggml_new_tensor_3d(pctx, GGML_TYPE_F16, T, T, n_head) : nullptr;
-        ggml_tensor *    fa   = ggml_flash_attn_ext(pctx, q, k, v, m, 1.0f, 0.0f, 0.0f);
-        ok                    = ggml_backend_dev_supports_op(dev, fa);
-        ggml_free(pctx);
-        if (!ok) {
-            log_msg(TRANSCRIBE_LOG_LEVEL_INFO,
-                    "conformer: %s has no fused flash attention for head_dim %d%s; using the manual attention path",
-                    backend, head_dim, per_head_mask ? " with a per-head rel-pos mask" : "");
+        if (pctx != nullptr) {
+            const int64_t T  = 256;  // any encoder length; mask rows already padded
+            ggml_tensor * q  = ggml_new_tensor_3d(pctx, GGML_TYPE_F32, head_dim, T, n_head);
+            ggml_tensor * k  = ggml_new_tensor_3d(pctx, GGML_TYPE_F16, head_dim, T, n_head);
+            ggml_tensor * v  = ggml_new_tensor_3d(pctx, GGML_TYPE_F16, head_dim, T, n_head);
+            ggml_tensor * m  = per_head_mask ? ggml_new_tensor_3d(pctx, GGML_TYPE_F16, T, T, n_head) : nullptr;
+            ggml_tensor * fa = ggml_flash_attn_ext(pctx, q, k, v, m, 1.0f, 0.0f, 0.0f);
+            ok               = ggml_backend_dev_supports_op(dev, fa);
+            ggml_free(pctx);
+            if (!ok) {
+                log_msg(TRANSCRIBE_LOG_LEVEL_INFO,
+                        "conformer: %s has no fused flash attention for head_dim %d%s; using the manual attention path",
+                        backend, head_dim, per_head_mask ? " with a per-head rel-pos mask" : "");
+            }
         }
     }
     cache.emplace(key, ok);

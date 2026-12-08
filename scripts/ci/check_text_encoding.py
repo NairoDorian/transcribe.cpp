@@ -26,11 +26,13 @@ os.open, urlopen, ...) are skipped.
 from __future__ import annotations
 
 import ast
+import io
 import sys
+import tokenize
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
-DEFAULT_ROOTS = [REPO / "scripts", REPO / "bindings" / "python" / "transcribe_cpp"]
+DEFAULT_ROOTS = [REPO / "scripts", REPO / "bindings" / "python" / "src" / "transcribe_cpp"]
 SKIP_PARTS = {".venv", "site-packages", "node_modules", "__pycache__", "build"}
 NON_TEXT_RECEIVERS = {"wave", "tarfile", "gzip", "bz2", "lzma", "zipfile", "Image", "sf", "soundfile",
                       "os", "io", "tempfile", "shelve", "dbm", "webbrowser", "urllib", "request", "h5py",
@@ -98,17 +100,19 @@ def _insert(src_lines: list[str], call: ast.Call, text: str) -> None:
     ln, col = call.end_lineno - 1, call.end_col_offset - 1  # position of the closing ')'
     line = src_lines[ln]
     assert line[col] == ")", (line, col)
-    # previous significant char before ')'
-    j, k = ln, col - 1
-    while True:
-        while k >= 0 and src_lines[j][k] in " \t\r\n":
-            k -= 1
-        if k >= 0:
+    # Tokenize the call's source span so inline comments before ')' cannot hide
+    # the preceding real token (e.g. a trailing comma or '(').
+    start_ln = call.lineno - 1
+    span = "\n".join(src_lines[start_ln : ln + 1])
+    prev = ""
+    rel_end_ln = ln - start_ln + 1  # 1-based within span
+    for tok in tokenize.generate_tokens(io.StringIO(span).readline):
+        if tok.type in (tokenize.NL, tokenize.NEWLINE, tokenize.COMMENT, tokenize.INDENT, tokenize.DEDENT, tokenize.ENDMARKER):
+            continue
+        if tok.start[0] > rel_end_ln or (tok.start[0] == rel_end_ln and tok.start[1] >= col):
             break
-        j -= 1
-        k = len(src_lines[j]) - 1
-    prev = src_lines[j][k]
-    sep = "" if prev in ",(" else ", "
+        prev = tok.string
+    sep = "" if prev in (",", "(") else ", "
     if prev == ",":
         sep = " "
     src_lines[ln] = line[:col] + sep + text + line[col:]

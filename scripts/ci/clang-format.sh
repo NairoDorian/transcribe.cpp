@@ -23,7 +23,11 @@ EXCLUDE_RE='^(ggml/|src/third_party/|src/transcribe-unicode-data\.cpp$|examples/
 
 cd "$(git rev-parse --show-toplevel)"
 
-CF=(uvx "clang-format@${CF_VERSION}")
+if command -v uvx >/dev/null 2>&1; then
+    CF=(uvx "clang-format@${CF_VERSION}")
+else
+    CF=(uv tool run --from "clang-format==${CF_VERSION}" clang-format)
+fi
 EXTS=('*.c' '*.cc' '*.cpp' '*.cxx' '*.h' '*.hh' '*.hpp' '*.hxx')
 
 # Our tracked C/C++, vendored/verbatim paths removed.

@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
   Build transcribe.cpp locally on Windows with MSVC + optional CUDA.
 
@@ -466,6 +466,10 @@ if (-not [string]::IsNullOrEmpty($Models)) {
 }
 if (-not [string]::IsNullOrEmpty($ArchDl)) {
     $configureArgs += "-DTRANSCRIBE_ARCH_DL=$ArchDl"
+    if ($ArchDl -eq "ON") {
+        $configureArgs += "-DTRANSCRIBE_BUILD_SHARED=ON"
+        $configureArgs += "-DTRANSCRIBE_SHARED_EMBED=OFF"
+    }
 }
 $configureArgs += $cpuArchSettings.CMakeArgs
 if ($settings.CFlagsDebug -ne "") { $configureArgs += "-DCMAKE_C_FLAGS_DEBUG=$($settings.CFlagsDebug)" }
@@ -486,31 +490,36 @@ if ($isCudaPreset -and $arch -ne "") {
     $configureArgs += @("-U", "CMAKE_CUDA_ARCHITECTURES")
 }
 
-# ccache: cache .obj files so unchanged sources (vendored ggml) skip
-# recompilation on clean rebuilds. Note: on Windows, ccache's nvcc wrapper has
-# historically been unreliable; if CUDA builds fail with "single input file
-# required", drop -Ccache (or GGML_CCACHE=OFF) for the CUDA preset.
+# ccache: cache C/C++ .obj files so unchanged sources (vendored ggml) skip
+# recompilation on clean rebuilds. Never wrap nvcc with ccache on Windows:
+# ccache's nvcc wrapper breaks with MSVC host flags ("single input file
+# required").
 $ccacheExe = $null
 if ($Ccache) {
     $ccacheExe = Get-Command "ccache" -ErrorAction SilentlyContinue
     if (-not $ccacheExe) {
         Write-Host "WARNING: -Ccache specified but ccache not found on PATH. Continuing without cache."
     }
-} else {
+} elseif (-not $isCudaPreset) {
     $ccacheExe = Get-Command "ccache" -ErrorAction SilentlyContinue
 }
 if ($ccacheExe) {
-    $ccachePath = $ccacheExe.Source
-    Write-Host "ccache: $ccachePath"
+    $ccachePath = Convert-ToCMakePath $ccacheExe.Source
+    Write-Host "ccache: $ccachePath (C/C++ only; nvcc not wrapped on Windows)"
     $configureArgs += "-DCMAKE_C_COMPILER_LAUNCHER=$ccachePath"
     $configureArgs += "-DCMAKE_CXX_COMPILER_LAUNCHER=$ccachePath"
     if ($isCudaPreset) {
-        $configureArgs += "-DCMAKE_CUDA_COMPILER_LAUNCHER=$ccachePath"
+        $configureArgs += "-DCMAKE_CUDA_COMPILER_LAUNCHER="
     }
 } else {
     # No ccache: ensure ggml's default-on GGML_CCACHE doesn't try to invoke a
     # missing binary (it would warn but not fail; explicit OFF keeps it clean).
     $configureArgs += "-DGGML_CCACHE=OFF"
+    $configureArgs += "-DCMAKE_C_COMPILER_LAUNCHER="
+    $configureArgs += "-DCMAKE_CXX_COMPILER_LAUNCHER="
+    if ($isCudaPreset) {
+        $configureArgs += "-DCMAKE_CUDA_COMPILER_LAUNCHER="
+    }
 }
 
 Invoke-Checked $cmake $configureArgs

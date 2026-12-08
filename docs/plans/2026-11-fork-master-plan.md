@@ -99,7 +99,7 @@ MSVC toolset update.)
   from `-o`, never merged stdout/stderr); otherwise it is opt-in until a WER
   run justifies it. Accuracy changes (like #252) are called out in the commit.
 - **Measure properly**: 4 runs, drop the first, interleave arms,
-  `scripts/bench/compare.py` for any cross-arm claim; stage timers over wall
+  `scripts/bench/ab.py` for any cross-arm claim; stage timers over wall
   clock.
 - **ABI is append-only.** New run/stream fields go at the end of their struct
   with `struct_size` gating; regenerate Python/TS/Rust/Swift in the same commit.

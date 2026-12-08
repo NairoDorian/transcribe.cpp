@@ -553,11 +553,17 @@ int run_asr_batch(const cli_args & args, std::ofstream * output) {
                 transcribe_parakeet_buffered_stream_ext_init(&pkt_buf_sp);
                 struct transcribe_voxtral_realtime_stream_ext vx_sp;
                 transcribe_voxtral_realtime_stream_ext_init(&vx_sp);
+                struct transcribe_r2t2_stream_ext r2t2_sp;
+                transcribe_r2t2_stream_ext_init(&r2t2_sp);
                 const bool want_cache_aware = (args.stream_att_right >= 0);
                 const bool want_buffered =
                     args.stream_buf_left_ms >= 0 || args.stream_buf_chunk_ms >= 0 || args.stream_buf_right_ms >= 0;
-                if (want_cache_aware && transcribe_model_accepts_ext_kind(model, TRANSCRIBE_EXT_SLOT_STREAM,
-                                                                          TRANSCRIBE_EXT_KIND_PARAKEET_STREAM)) {
+                if (transcribe_model_accepts_ext_kind(model, TRANSCRIBE_EXT_SLOT_STREAM,
+                                                      TRANSCRIBE_EXT_KIND_R2T2_STREAM)) {
+                    r2t2_sp.chunk_size_ms = static_cast<uint32_t>(args.stream_chunk_ms);
+                    sp.family             = &r2t2_sp.ext;
+                } else if (want_cache_aware && transcribe_model_accepts_ext_kind(model, TRANSCRIBE_EXT_SLOT_STREAM,
+                                                                                 TRANSCRIBE_EXT_KIND_PARAKEET_STREAM)) {
                     pkt_sp.att_context_right = args.stream_att_right;
                     sp.family                = &pkt_sp.ext;
                 } else if (want_buffered &&
@@ -815,10 +821,11 @@ int run_asr_file(const cli_args &           args,
             return EXIT_FAILURE;
         }
 
-        const int chunk_samples = std::max(1, args.stream_chunk_ms * 16000 / 1000);
-        std::printf("stream: chunk=%d ms (%d samples)\n", args.stream_chunk_ms, chunk_samples);
+        const size_t chunk_samples = std::max<size_t>(1, static_cast<size_t>(args.stream_chunk_ms) * 16000 / 1000);
+        std::printf("stream: chunk=%d ms (%zu samples)\n", args.stream_chunk_ms, chunk_samples);
         if (args.stream_feed_ms > 0) {
-            std::printf("stream: feed=%d ms (%d samples)\n", args.stream_feed_ms, args.stream_feed_ms * 16000 / 1000);
+            const size_t feed_n_samples = static_cast<size_t>(args.stream_feed_ms) * 16000 / 1000;
+            std::printf("stream: feed=%d ms (%zu samples)\n", args.stream_feed_ms, feed_n_samples);
         }
 
         struct transcribe_stream_params sp;
@@ -911,11 +918,11 @@ int run_asr_file(const cli_args &           args,
                 transcribe_stream_update_init(&upd);
                 const auto t_feed = std::chrono::steady_clock::now();
                 run_st            = transcribe_stream_feed(ctx, pcm.data() + pos, static_cast<int>(take), &upd);
-                const double feed_ms =
+                const double feed_elapsed_ms =
                     std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_feed).count();
-                feed_ms_total += feed_ms;
-                if (feed_ms > feed_ms_max) {
-                    feed_ms_max    = feed_ms;
+                feed_ms_total += feed_elapsed_ms;
+                if (feed_elapsed_ms > feed_ms_max) {
+                    feed_ms_max    = feed_elapsed_ms;
                     feed_ms_max_at = feed_n;
                 }
                 if (run_st != TRANSCRIBE_OK) {
@@ -924,7 +931,7 @@ int run_asr_file(const cli_args &           args,
                 }
                 pos += take;
                 std::printf("  feed[%2d]: input=%lld ms buffered=%lld ms decode=%.1f ms", feed_n,
-                            (long long) upd.input_received_ms, (long long) upd.buffered_ms, feed_ms);
+                            (long long) upd.input_received_ms, (long long) upd.buffered_ms, feed_elapsed_ms);
                 struct transcribe_stream_text stext;
                 transcribe_stream_text_init(&stext);
                 if (transcribe_stream_get_text(ctx, &stext) == TRANSCRIBE_OK) {

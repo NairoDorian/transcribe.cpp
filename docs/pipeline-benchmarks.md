@@ -46,7 +46,7 @@ that one?". Use the paired runner for that, which alternates the arms within
 each repetition and rotates which arm starts:
 
 ```powershell
-uv run --no-project scripts/bench/compare.py `
+uv run --no-project scripts/bench/ab.py `
   --wav samples/jfk.wav --model <installed.gguf> --backend cpu `
   --arm ref=<upstream-checkout>/build/bench-native/install/bin/transcribe.dll `
   --arm fork=build/bench-native/install/bin/transcribe.dll
@@ -100,7 +100,7 @@ sets an environment variable for one arm only, and the gate each arm ran under
 is recorded in the JSON:
 
 ```powershell
-uv run --no-project scripts/bench/compare.py `
+uv run --no-project scripts/bench/ab.py `
   --wav samples/jfk.wav --model <installed.gguf> --backend cuda `
   --arm off=build/bench-native/install/bin/transcribe.dll `
   --arm on=build/bench-native/install/bin/transcribe.dll `

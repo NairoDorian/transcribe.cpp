@@ -85,7 +85,7 @@ stability, backend/configuration compatibility and a configurable regression
 budget (15% default). Failed/noisy earlier reports are retained.
 
 `scripts/bench/report.py` renders any summary as Markdown and CSV, including
-the per-chunk stage columns. `scripts/bench/compare.py` is the paired A/B tool
+the per-chunk stage columns. `scripts/bench/ab.py` is the paired A/B tool
 described under "Comparing two libraries" below. All four files are byte
 identical in this tree and in `../transcribe_benchmarks`; the app runner emits
 the same field names (`warm_mean_timings`, `stage_metrics`, and `bound_backend`
@@ -235,7 +235,7 @@ produce, and it is why the stage counters exist.
 
 ## Comparing two libraries
 
-`scripts/bench/compare.py` answers "is arm B slower than arm A, beyond noise?",
+`scripts/bench/ab.py` answers "is arm B slower than arm A, beyond noise?",
 which is a different question from "how fast is this tree?". A suite runs one
 arm's cases back to back, so drift lands entirely inside whichever arm happened
 to run second. It alternates the arms within each repetition with a rotating

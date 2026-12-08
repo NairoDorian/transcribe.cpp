@@ -17,30 +17,25 @@
 namespace transcribe_cli {
 
 struct cli_args {
-    std::string wav_path;
-    std::string model_path;
-    std::string language;
-    std::string target_language;       // --target-language: target lang for translation
-    std::string batch_file;            // --batch: one wav path per line
-    int         batch_size = 0;        // --batch-size: >1 groups utterances into
-                                       // transcribe_run_batch calls (offline only).
-                                       // 0/1 keeps the per-file serial loop.
-    bool        translate  = false;
-    bool        instruct   = false;    // --task instruct
-    bool        quiet      = false;
-    std::string multi_models;          // --multi M1,M2,...: concurrent multi-model mode
-    bool        multi_serial = false;  // --multi-serial: run the set serially instead
-    bool        list_devices = false;  // --list-devices: print devices and exit
-    bool        batch_jsonl  = false;  // --batch-jsonl: output JSONL
-    std::string output_path;           // Bind prompting pointers to storage that stays alive through the run.
-    void        apply_prompting(const cli_args &            args,
-                                transcribe_run_params &     rp,
-                                std::vector<const char *> & vocabulary_ptrs);
-
-    // -o/--output: write raw text here
+    std::string                wav_path;
+    std::string                model_path;
+    std::string                language;
+    std::string                target_language;       // --target-language: target lang for translation
+    std::string                batch_file;            // --batch: one wav path per line
+    int                        batch_size = 0;        // --batch-size: >1 groups utterances into
+                                                      // transcribe_run_batch calls (offline only).
+                                                      // 0/1 keeps the per-file serial loop.
+    bool                       translate  = false;
+    bool                       instruct   = false;    // --task instruct
+    bool                       quiet      = false;
+    std::string                multi_models;          // --multi M1,M2,...: concurrent multi-model mode
+    bool                       multi_serial = false;  // --multi-serial: run the set serially instead
+    bool                       list_devices = false;  // --list-devices: print devices and exit
+    bool                       batch_jsonl  = false;  // --batch-jsonl: output JSONL
+    std::string                output_path;           // -o/--output: write raw text here
     int                        repeat       = 1;
-    int                        n_threads    = 0;  // 0 = library default (all cores)
-    int                        n_ctx        = 0;  // 0 = model's true max; >0 lowers the cap
+    int                        n_threads    = 0;      // 0 = library default (all cores)
+    int                        n_ctx        = 0;      // 0 = model's true max; >0 lowers the cap
     transcribe_kv_type         kv_type      = TRANSCRIBE_KV_TYPE_AUTO;
     transcribe_backend_request backend      = TRANSCRIBE_BACKEND_AUTO;
     int                        device_index = -1;     // --device N: -1 = auto, >=0 = exact registry device

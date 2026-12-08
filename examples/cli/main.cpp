@@ -819,6 +819,7 @@ static int multi_main(const cli_args & args) {
         transcribe_model_load_params_init(&mp);
         mp.backend = args.backend;
         mp.device  = args.device_index >= 0 ? transcribe_device_get(args.device_index) : nullptr;
+        mp.no_mmap = args.no_mmap;
         const std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
         const transcribe_status st = transcribe_model_load_file(paths[i].c_str(), &mp, &slots[i].model);
         if (st != TRANSCRIBE_OK) {
@@ -861,24 +862,57 @@ static int multi_main(const cli_args & args) {
         transcribe_run_params_init(&rp);
         std::vector<const char *> vocabulary_ptrs;
         apply_prompting(args, rp, vocabulary_ptrs);
+        if (args.translate) {
+            rp.task = TRANSCRIBE_TASK_TRANSLATE;
+        } else if (args.instruct) {
+            rp.task = TRANSCRIBE_TASK_INSTRUCT;
+        }
+        if (!args.target_language.empty()) {
+            rp.target_language = args.target_language.c_str();
+        }
         if (sl.lang_ok) {
             rp.language = args.language.c_str();
         }
-        rp.timestamps                                  = TRANSCRIBE_TIMESTAMPS_NONE;
+        std::vector<const char *> allow_ptrs;
+        if (!args.langid_allow.empty()) {
+            allow_ptrs.reserve(args.langid_allow.size());
+            for (const std::string & code : args.langid_allow) {
+                allow_ptrs.push_back(code.c_str());
+            }
+            rp.allowed_languages   = allow_ptrs.data();
+            rp.n_allowed_languages = static_cast<int32_t>(allow_ptrs.size());
+            if (args.allow_any_letters) {
+                rp.allowlist_letters = TRANSCRIBE_ALLOWLIST_LETTERS_ANY;
+            }
+        }
+        if (args.canary_pnc_set) {
+            rp.pnc = args.canary_pnc ? TRANSCRIBE_PNC_MODE_ON : TRANSCRIBE_PNC_MODE_OFF;
+        }
+        if (args.itn_set) {
+            rp.itn = args.use_itn ? TRANSCRIBE_ITN_MODE_ON : TRANSCRIBE_ITN_MODE_OFF;
+        }
+        if (args.diarize_set) {
+            rp.diarize = args.diarize ? TRANSCRIBE_DIARIZE_MODE_ON : TRANSCRIBE_DIARIZE_MODE_OFF;
+        }
+        rp.transcript_style                            = args.transcript_style;
+        rp.spec_k_drafts                               = args.spec_k_drafts;
+        rp.timestamps                                  = args.timestamps;
         const std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
         sl.st      = transcribe_run(sl.ctx, pcm.data(), static_cast<int>(pcm.size()), &rp);
         sl.wall_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
         transcribe_timings_init(&sl.tm);
         (void) transcribe_get_timings(sl.ctx, &sl.tm);
         sl.text.clear();
-        if (sl.st == TRANSCRIBE_OK) {
+        if (sl.st == TRANSCRIBE_OK || sl.st == TRANSCRIBE_ERR_OUTPUT_TRUNCATED ||
+            sl.st == TRANSCRIBE_ERR_OUTPUT_REPETITION) {
             if (const char * t = transcribe_full_text(sl.ctx); t != nullptr) {
                 sl.text = t;
             }
         }
     };
 
-    const int rounds = std::max(1, args.repeat);
+    const int rounds   = std::max(1, args.repeat);
+    bool      any_fail = false;
     for (int r = 0; r < rounds; ++r) {
         const std::chrono::steady_clock::time_point t_round = std::chrono::steady_clock::now();
         if (args.multi_serial) {
@@ -901,6 +935,9 @@ static int multi_main(const cli_args & args) {
                     duration_s * 1000.0 / (round_ms > 0.0 ? round_ms : 1.0));
         for (size_t i = 0; i < slots.size(); ++i) {
             const Slot & sl = slots[i];
+            if (sl.st != TRANSCRIBE_OK) {
+                any_fail = true;
+            }
             std::printf("  [%zu] %-7s wall=%8.1f ms  mel=%6.1f enc=%8.1f dec=%8.1f\n", i,
                         sl.st == TRANSCRIBE_OK ? "ok" : transcribe_status_string(sl.st), sl.wall_ms, sl.tm.mel_ms,
                         sl.tm.encode_ms, sl.tm.decode_ms);
@@ -911,7 +948,7 @@ static int multi_main(const cli_args & args) {
     }
 
     free_all();
-    return EXIT_SUCCESS;
+    return any_fail ? EXIT_FAILURE : EXIT_SUCCESS;
 }
 
 #ifdef _WIN32

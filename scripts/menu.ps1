@@ -55,7 +55,7 @@ function Prompt-Choice {
         if ([int]::TryParse($inputVal, [ref]$val) -and $val -ge 1 -and $val -le $Options.Length) {
             return $val
         }
-        Write-Host "  $C_REDInvalid choice. Please choose between 1 and $($Options.Length).$C_RESET"
+        Write-Host "  ${C_RED}Invalid choice. Please choose between 1 and $($Options.Length).${C_RESET}"
     }
 }
 
@@ -72,7 +72,7 @@ $archDl = if ($modeChoice -eq 1) { "ON" } else { "OFF" }
 Print-Banner
 $modelChoice = Prompt-Choice -Title "Select Model Preset / Composite" -Options @(
     "minimal-multilingual [Parakeet TDT 0.6B + Granite Speech 2B + Qwen3-ASR 1.7B] (Fastest, compact, multilingual)",
-    "full [All 19 speech-to-text models + diarizers]",
+    "full [All 25 speech-to-text, diarizer, VAD, lang-ID, and turn families]",
     "custom [Select specific model families manually]",
     "none [Zero models built-in; ideal for dynamic plugin runtime]"
 ) -DefaultIndex 1
@@ -86,7 +86,7 @@ switch ($modelChoice) {
     3 {
         $modelSet = "custom"
         Write-Host ""
-        Write-Host "$C_YELLOWAvailable families: parakeet, granite, qwen3_asr, whisper, cohere, canary, moss, sortformer, voxtral, voxtral_realtime, canary_qwen, moonshine, moonshine_streaming, sensevoice, funasr_nano, gigaam, granite_nar, granite5_ctc, medasr$C_RESET"
+        Write-Host "${C_YELLOW}Available families: parakeet, cohere, cohere_v2, canary, qwen3_asr, moss, sortformer, nemotron3_diar, voxtral, voxtral_realtime, canary_qwen, whisper, moonshine, moonshine_streaming, sensevoice, funasr_nano, gigaam, granite, granite5_ctc, granite_nar, medasr, ecapa_tdnn, silero_vad, smart_turn, sava${C_RESET}"
         $customModels = Read-Host "  Enter comma-separated list of families (e.g. parakeet,granite)"
         if ([string]::IsNullOrWhiteSpace($customModels)) {
             $customModels = "parakeet,granite,qwen3_asr"
@@ -121,7 +121,7 @@ $cudaArch = "auto"
 if ($backendChoice -eq 2) {
     $enableCuda = "ON"
     Write-Host ""
-    $cudaArchInput = Read-Host "  Enter CUDA architectures (default: 'auto' for current GPU, e.g. sm_120 for RTX 50-series)"
+    $cudaArchInput = Read-Host "  Enter CUDA architectures (default: 'auto' for current GPU, e.g. 120a-real for RTX 50-series)"
     if (-not [string]::IsNullOrWhiteSpace($cudaArchInput)) {
         $cudaArch = $cudaArchInput
     }
@@ -145,19 +145,19 @@ $target = switch ($targetChoice) {
 
 # Summary
 Print-Banner
-Write-Host "$C_GREEN$C_BOLDConfiguration Summary:$C_RESET"
-Write-Host "  $C_BOLDPlugin Architecture (TRANSCRIBE_ARCH_DL):$C_RESET $archDl"
-Write-Host "  $C_BOLDModel Composite (TRANSCRIBE_MODEL_SET):$C_RESET  $modelSet"
+Write-Host "${C_GREEN}${C_BOLD}Configuration Summary:${C_RESET}"
+Write-Host "  ${C_BOLD}Plugin Architecture (TRANSCRIBE_ARCH_DL):${C_RESET} $archDl"
+Write-Host "  ${C_BOLD}Model Composite (TRANSCRIBE_MODEL_SET):${C_RESET}  $modelSet"
 if ($modelSet -eq "custom") {
-    Write-Host "  $C_BOLDCustom Models (TRANSCRIBE_MODELS):$C_RESET        $customModels"
+    Write-Host "  ${C_BOLD}Custom Models (TRANSCRIBE_MODELS):${C_RESET}        $customModels"
 }
-Write-Host "  $C_BOLDBackend:$C_RESET                                 $(if ($enableCuda -eq 'ON') { "CUDA ($cudaArch)" } elseif ($enableVulkan -eq 'ON') { "Vulkan" } else { "CPU" })"
-Write-Host "  $C_BOLDTarget:$C_RESET                                  $target"
+Write-Host "  ${C_BOLD}Backend:${C_RESET}                                 $(if ($enableCuda -eq 'ON') { "CUDA ($cudaArch)" } elseif ($enableVulkan -eq 'ON') { "Vulkan" } else { "CPU" })"
+Write-Host "  ${C_BOLD}Target:${C_RESET}                                  $target"
 Write-Host ""
 
 $proceed = Prompt-Choice -Title "Start Build Now?" -Options @("Yes - Start CMake build", "No - Exit") -DefaultIndex 1
 if ($proceed -ne 1) {
-    Write-Host "$C_YELLOWBuild cancelled.$C_RESET"
+    Write-Host "${C_YELLOW}Build cancelled.${C_RESET}"
     exit 0
 }
 
@@ -165,13 +165,16 @@ if ($proceed -ne 1) {
 $buildDir = if ($archDl -eq "ON") { "build-plugins" } else { "build" }
 
 Write-Host ""
-Write-Host "$C_CYAN>>> Configuring CMake in $buildDir...$C_RESET"
+Write-Host "${C_CYAN}>>> Configuring CMake in $buildDir...${C_RESET}"
 
 $cmakeArgs = @(
     "-B", $buildDir,
     "-DTRANSCRIBE_ARCH_DL=$archDl",
     "-DTRANSCRIBE_MODEL_SET=$modelSet"
 )
+if ($archDl -eq "ON") {
+    $cmakeArgs += "-DTRANSCRIBE_BUILD_SHARED=ON"
+}
 
 if ($modelSet -eq "custom") {
     $cmakeArgs += "-DTRANSCRIBE_MODELS=$customModels"
@@ -193,8 +196,8 @@ if ($LASTEXITCODE -ne 0) {
 }
 
 Write-Host ""
-Write-Host "$C_CYAN>>> Building target '$target' in $buildDir...$C_RESET"
-$buildArgs = @("--build", $buildDir)
+Write-Host "${C_CYAN}>>> Building target '$target' in $buildDir...${C_RESET}"
+$buildArgs = @("--build", $buildDir, "--config", "Release")
 if ($target -ne "all") {
     $buildArgs += @("--target", $target)
 }
@@ -202,15 +205,15 @@ if ($target -ne "all") {
 Write-Host "> cmake $($buildArgs -join ' ')"
 & cmake @buildArgs
 if ($LASTEXITCODE -ne 0) {
-    Write-Host "$C_RED[!] Build failed with code $LASTEXITCODE$C_RESET"
+    Write-Host "${C_RED}[!] Build failed with code $LASTEXITCODE${C_RESET}"
     exit $LASTEXITCODE
 }
 
 Write-Host ""
-Write-Host "$C_GREEN$C_BOLD========================================================================$C_RESET"
-Write-Host "$C_GREEN$C_BOLD                     BUILD COMPLETED SUCCESSFULLY!                      $C_RESET"
-Write-Host "$C_GREEN$C_BOLD========================================================================$C_RESET"
-Write-Host "Artifacts are located in: $C_CYAN$buildDir\bin\Debug\$C_RESET (or Release)"
+Write-Host "${C_GREEN}${C_BOLD}========================================================================${C_RESET}"
+Write-Host "${C_GREEN}${C_BOLD}                     BUILD COMPLETED SUCCESSFULLY!                      ${C_RESET}"
+Write-Host "${C_GREEN}${C_BOLD}========================================================================${C_RESET}"
+Write-Host "Artifacts are located in: ${C_CYAN}$buildDir\bin\Release\${C_RESET} (or ${C_CYAN}$buildDir\bin\${C_RESET})"
 if ($archDl -eq "ON") {
     Write-Host "Plugins generated:"
     Get-ChildItem -Path "$buildDir\bin\*\transcribe-arch-*.dll" -ErrorAction SilentlyContinue | ForEach-Object {

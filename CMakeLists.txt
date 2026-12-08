@@ -50,7 +50,7 @@ find_package(Git QUIET)
 # all-"unknown". Fall back to a direct PATH lookup so the configure-time git
 # capture works in every environment.
 if(NOT GIT_FOUND)
-    find_program(GIT_EXECUTABLE NAMES git git.exe)
+    find_program(GIT_EXECUTABLE NAMES git git.exe NO_CMAKE_FIND_ROOT_PATH)
     if(GIT_EXECUTABLE)
         set(GIT_FOUND TRUE)
     endif()

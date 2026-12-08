@@ -909,7 +909,7 @@ endif()
 # wide-path conversion in src/transcribe-path.h. Public-API only.
 # Fixture-dependent, so gated on uv like loader_smoke.
 
-if(TRANSCRIBE_UV)
+if(TRANSCRIBE_UV AND "parakeet" IN_LIST TRANSCRIBE_LOADABLE_MODELS)
     add_executable(transcribe_utf8_path_unit
         utf8_path_unit.cpp)
 
@@ -940,7 +940,7 @@ endif()
 # transcribe-model.h / transcribe-tokenizer.h / arch/parakeet/parakeet.h
 # without exposing them on the public include path.
 
-if(TRANSCRIBE_UV)
+if(TRANSCRIBE_UV AND "parakeet" IN_LIST TRANSCRIBE_ACTIVE_MODELS)
     add_executable(transcribe_tokenizer_smoke
         tokenizer_smoke.cpp)
 
@@ -1177,13 +1177,15 @@ endif()
 
 if(TRANSCRIBE_UV)
     foreach(_t smart_turn sava)
-        add_executable(transcribe_${_t}_smoke ${_t}_smoke.cpp)
-        target_link_libraries(transcribe_${_t}_smoke PRIVATE transcribe)
-        target_compile_definitions(transcribe_${_t}_smoke PRIVATE
-            "TRANSCRIBE_TEST_FIXTURES_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}/fixtures\"")
-        transcribe_apply_warnings(transcribe_${_t}_smoke)
-        add_dependencies(transcribe_${_t}_smoke fixtures)
-        add_test(NAME transcribe_${_t}_smoke COMMAND transcribe_${_t}_smoke)
+        if("${_t}" IN_LIST TRANSCRIBE_LOADABLE_MODELS)
+            add_executable(transcribe_${_t}_smoke ${_t}_smoke.cpp)
+            target_link_libraries(transcribe_${_t}_smoke PRIVATE transcribe)
+            target_compile_definitions(transcribe_${_t}_smoke PRIVATE
+                "TRANSCRIBE_TEST_FIXTURES_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}/fixtures\"")
+            transcribe_apply_warnings(transcribe_${_t}_smoke)
+            add_dependencies(transcribe_${_t}_smoke fixtures)
+            add_test(NAME transcribe_${_t}_smoke COMMAND transcribe_${_t}_smoke)
+        endif()
     endforeach()
 endif()
 

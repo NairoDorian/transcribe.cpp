@@ -63,6 +63,16 @@
 #include "earshot-weights.inl"
 
 namespace transcribe::earshot {
+
+namespace v2 {
+struct V2State;
+V2State * v2_state_new();
+void      v2_state_free(V2State * s) noexcept;
+void      v2_state_reset(V2State * s) noexcept;
+float     v2_state_predict(V2State * s, Isa isa, const float * frame) noexcept;
+void      v2_score_frames(const float * samples, int64_t n_samples, int n_threads, float * out, Isa isa);
+}  // namespace v2
+
 namespace {
 
 #include "transcribe-earshot-tables.inl"
@@ -991,6 +1001,17 @@ Isa env_cap() noexcept {
     return cap;
 }
 
+Version env_version() noexcept {
+    static const Version v = []() noexcept {
+        const char * raw = transcribe::env::str("TRANSCRIBE_EARSHOT_VERSION");
+        if (ascii_iequals(raw, "1") || ascii_iequals(raw, "v1") || ascii_iequals(raw, "1.2.2")) {
+            return Version::V1;
+        }
+        return Version::V2;
+    }();
+    return v;
+}
+
 }  // namespace
 
 // ---------------------------------------------------------------- kernel set
@@ -1039,19 +1060,49 @@ const char * isa_name(Isa isa) noexcept {
     return "unknown";
 }
 
+Version resolve_version(Version requested) noexcept {
+    if (requested == Version::Auto) {
+        return env_version();
+    }
+    return requested;
+}
+
+const char * version_name(Version version) noexcept {
+    switch (version) {
+        case Version::Auto:
+            return "auto";
+        case Version::V1:
+            return "v1";
+        case Version::V2:
+            return "v2";
+    }
+    return "unknown";
+}
+
 // ---------------------------------------------------------------- detector
 
 struct Detector::State {
-    // The last 768 input samples plus the one before them (zeros at the start,
-    // like the batch path), so emphasis_window() can build the window.
+    // V1 state (Earshot 1.2.2):
     alignas(64) std::array<float, kWindowSize + 1> history{};
     alignas(64) std::array<float, kMels * kContextFrames> context{};
     alignas(64) std::array<int16_t, 2 * kHidden> hidden{};  // layer 1 then layer 2
     alignas(64) std::array<float, kWindowSize> windowed{};
+
+    // V2 state (Earshot 2.0.0), allocated only when version_ == Version::V2.
+    v2::V2State * v2_state = nullptr;
+
+    ~State() { v2::v2_state_free(v2_state); }
 };
 
-Detector::Detector(Isa isa) : state_(std::make_unique<State>()), isa_(resolve_isa(isa)) {
-    (void) builtin_weights();
+Detector::Detector(Isa isa, Version version) :
+    state_(std::make_unique<State>()),
+    isa_(resolve_isa(isa)),
+    version_(resolve_version(version)) {
+    if (version_ == Version::V2) {
+        state_->v2_state = v2::v2_state_new();
+    } else {
+        (void) builtin_weights();
+    }
 }
 
 Detector::~Detector()                                = default;
@@ -1059,14 +1110,25 @@ Detector::Detector(Detector &&) noexcept             = default;
 Detector & Detector::operator=(Detector &&) noexcept = default;
 
 void Detector::reset() noexcept {
-    if (state_) {
-        *state_ = State{};
+    if (!state_) {
+        return;
     }
+    if (version_ == Version::V2) {
+        v2::v2_state_reset(state_->v2_state);
+        return;
+    }
+    state_->history.fill(0.0f);
+    state_->context.fill(0.0f);
+    state_->hidden.fill(0);
+    state_->windowed.fill(0.0f);
 }
 
 float Detector::predict(const float * frame) noexcept {
     if (!state_ || frame == nullptr) {
         return 0.0f;
+    }
+    if (version_ == Version::V2) {
+        return v2::v2_state_predict(state_->v2_state, isa_, frame);
     }
     const EarshotWeights & w = builtin_weights();
     const Kernels &        k = kernels_for(isa_);
@@ -1090,7 +1152,11 @@ float Detector::predict(const float * frame) noexcept {
 
 // ---------------------------------------------------------------- batch
 
-void score_frames(const float * samples, int64_t n_samples, int n_threads, float * out, Isa isa) {
+void score_frames(const float * samples, int64_t n_samples, int n_threads, float * out, Isa isa, Version version) {
+    if (resolve_version(version) == Version::V2) {
+        v2::v2_score_frames(samples, n_samples, n_threads, out, isa);
+        return;
+    }
     const int64_t frame_count = samples != nullptr && out != nullptr ? n_samples / kFrameSize : 0;
     if (frame_count <= 0) {
         return;

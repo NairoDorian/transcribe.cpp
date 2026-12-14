@@ -197,6 +197,7 @@ set(TRANSCRIBE_SRCS
     transcribe-chunking.cpp
     transcribe-earshot.cpp
     transcribe-earshot-engine.cpp
+    transcribe-earshot2-engine.cpp
     transcribe-vad-gate.cpp
     transcribe-rnnoise.cpp
     transcribe-denoise.cpp
@@ -695,7 +696,12 @@ endif()
 # output by the rounding of the fused step; keep contraction off for this one
 # file. MSVC does not contract under its default /fp:precise.
 if(NOT MSVC)
-    set_source_files_properties(transcribe-rnnoise.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
+    set_source_files_properties(
+        transcribe-rnnoise.cpp
+        transcribe-earshot-engine.cpp
+        transcribe-earshot2-engine.cpp
+        PROPERTIES COMPILE_OPTIONS "-ffp-contract=off"
+    )
 endif()
 
 if(WIN32)

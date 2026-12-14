@@ -3951,6 +3951,11 @@ void ggml_backend_cuda_trim_pools(ggml_backend_t backend) {
     if (backend == nullptr || !ggml_backend_is_cuda(backend)) {
         return;
     }
+    // Wait for any in-flight CUDA graph capture on another thread before
+    // synchronizing and trimming pools (cudaDeviceSynchronize / VMM unmap
+    // during stream capture causes CUDA error 900).
+    std::unique_lock<std::mutex> lock(ggml_cuda_lock);
+    ggml_cuda_lock_cv.wait(lock, []{ return ggml_cuda_lock_counter.load(std::memory_order_relaxed) == 0; });
     // Lock the device in before the sync: the pools below may belong to a
     // different device index than the caller's current one.
     ggml_backend_cuda_context * cuda_ctx = (ggml_backend_cuda_context *) backend->context;

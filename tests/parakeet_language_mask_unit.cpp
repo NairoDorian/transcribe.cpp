@@ -3,6 +3,7 @@
 // mask is exactly the plain argmax (the byte-identical guarantee).
 #include "arch/parakeet/decoder.h"
 
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -21,6 +22,83 @@ int g_failures = 0;
     } while (0)
 
 using transcribe::parakeet::argmax_range_masked;
+using transcribe::parakeet::token_confidence_f32;
+
+float naive_token_confidence(const std::vector<float> & logits) {
+    const int n = static_cast<int>(logits.size());
+    if (n <= 1) {
+        return 1.0f;
+    }
+    float max_l = logits[0];
+    for (int i = 1; i < n; ++i) {
+        if (logits[i] > max_l) {
+            max_l = logits[i];
+        }
+    }
+    std::vector<double> exps(static_cast<size_t>(n));
+    double              sum = 0.0;
+    for (int i = 0; i < n; ++i) {
+        exps[static_cast<size_t>(i)] = std::exp(static_cast<double>(logits[i] - max_l));
+        sum += exps[static_cast<size_t>(i)];
+    }
+    double entropy = 0.0;
+    for (int i = 0; i < n; ++i) {
+        const double p = exps[static_cast<size_t>(i)] / sum;
+        entropy -= p * std::log(p + 1e-10);
+    }
+    const double max_ent = std::log(static_cast<double>(n));
+    return max_ent <= 0.0 ? 1.0f : static_cast<float>(1.0 - entropy / max_ent);
+}
+
+void test_token_confidence() {
+    std::vector<float> scratch;
+
+    // Trivial single-class case.
+    {
+        const std::vector<float> v = { 42.0f };
+        CHECK(token_confidence_f32(v.data(), 1, scratch) == 1.0f);
+    }
+
+    // Uniform 8193-class distribution (confidence ~0).
+    {
+        const std::vector<float> v(8193, -3.5f);
+        const float              got = token_confidence_f32(v.data(), static_cast<int>(v.size()), scratch);
+        const float              ref = naive_token_confidence(v);
+        CHECK(std::fabs(got - ref) < 1e-6f);
+    }
+
+    // Peaked ASR-like 8193-class logits (most entries well below -30 cutoff).
+    {
+        std::vector<float> v(8193, -50.0f);
+        v[100]          = 12.5f;
+        v[200]          = 9.1f;
+        v[300]          = 2.0f;
+        v[400]          = -17.4f;  // just above -30 cutoff (-29.9)
+        v[500]          = -17.6f;  // just below -30 cutoff (-30.1)
+        const float got = token_confidence_f32(v.data(), static_cast<int>(v.size()), scratch);
+        const float ref = naive_token_confidence(v);
+        CHECK(std::fabs(got - ref) < 1e-6f);
+    }
+
+    // Extreme dynamic range (overflow-safe shift + cutoff).
+    {
+        std::vector<float> v(1025, -1000.0f);
+        v[0]            = 1000.0f;
+        v[1]            = 998.5f;
+        v[2]            = 975.0f;
+        const float got = token_confidence_f32(v.data(), static_cast<int>(v.size()), scratch);
+        const float ref = naive_token_confidence(v);
+        CHECK(std::fabs(got - ref) < 1e-6f);
+    }
+
+    // Small mixed vector (n = 2).
+    {
+        const std::vector<float> v   = { 1.25f, -0.75f };
+        const float              got = token_confidence_f32(v.data(), static_cast<int>(v.size()), scratch);
+        const float              ref = naive_token_confidence(v);
+        CHECK(std::fabs(got - ref) < 1e-6f);
+    }
+}
 
 void test_masked_argmax() {
     // id 2 is a disallowed locale tag with the top score; id 4 is next.
@@ -52,6 +130,7 @@ void test_masked_argmax() {
 
 int main() {
     test_masked_argmax();
+    test_token_confidence();
     if (g_failures == 0) {
         std::printf("parakeet_language_mask_unit: OK\n");
     }

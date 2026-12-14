@@ -1266,17 +1266,20 @@ static transcribe_status decode_and_populate(ParakeetSession *             pc,
     pc->raw_tokens.clear();
     const int64_t t_dec_start = ggml_time_us();
     {
+        if (pm->host_decoder.head_kind != HostHeadKind::CTC && !pc->stream_dec_state.dec_graph) {
+            pc->stream_dec_state.dec_graph.reset(parakeet_streaming_decoder_graph_new());
+        }
         transcribe_status st = TRANSCRIBE_OK;
         switch (pm->host_decoder.head_kind) {
             case HostHeadKind::TDT:
                 st = decode_tdt_greedy(pm->host_decoder, enc, T_enc, d_enc, pc->n_threads, pc->raw_tokens,
                                        &language_block_mask, session_device_decoder(pc, pm),
-                                       vocabulary_boost(pc, pm, params));
+                                       vocabulary_boost(pc, pm, params), pc->stream_dec_state.dec_graph.get());
                 break;
             case HostHeadKind::RNNT:
                 st = decode_rnnt_greedy(pm->host_decoder, enc, T_enc, d_enc, pc->n_threads, pc->raw_tokens,
                                         &language_block_mask, session_device_decoder(pc, pm),
-                                        vocabulary_boost(pc, pm, params));
+                                        vocabulary_boost(pc, pm, params), pc->stream_dec_state.dec_graph.get());
                 break;
             case HostHeadKind::CTC:
                 st = decode_ctc_greedy(pm->host_decoder, enc, T_enc, d_enc, pc->n_threads, pc->raw_tokens,

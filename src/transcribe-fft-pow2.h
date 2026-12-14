@@ -71,7 +71,7 @@ class RealFftPow2 {
         unpack_im_.resize(static_cast<size_t>(half_m + 1));
         const double ustep = -2.0 * M_PI / static_cast<double>(n_);
         for (int k = 0; k <= half_m; ++k) {
-            const double ang                     = ustep * static_cast<double>(k);
+            const double ang                   = ustep * static_cast<double>(k);
             unpack_re_[static_cast<size_t>(k)] = std::cos(ang);
             unpack_im_[static_cast<size_t>(k)] = std::sin(ang);
         }
@@ -92,9 +92,9 @@ class RealFftPow2 {
     void power_spectrum_f32(const double * real_in, float * power_out, double * scratch) const noexcept {
         // Pack even/odd real samples into M complex numbers in bit-reversed order.
         for (int i = 0; i < m_; ++i) {
-            const int dst              = bitrev_[static_cast<size_t>(i)];
-            scratch[2 * dst]           = real_in[2 * i];
-            scratch[2 * dst + 1]       = real_in[2 * i + 1];
+            const int dst        = bitrev_[static_cast<size_t>(i)];
+            scratch[2 * dst]     = real_in[2 * i];
+            scratch[2 * dst + 1] = real_in[2 * i + 1];
         }
         fft_complex_half(scratch);
         unpack_power(scratch, power_out);
@@ -170,25 +170,25 @@ class RealFftPow2 {
         const double * ure    = unpack_re_.data();
         const double * uim    = unpack_im_.data();
         for (int k = 1; k <= half_m; ++k) {
-            const int    mk   = m_ - k;
-            const double ar   = z[2 * k];
-            const double ai   = z[2 * k + 1];
-            const double br   = z[2 * mk];
-            const double bi   = z[2 * mk + 1];
-            const double er   = 0.5 * (ar + br);
-            const double ei   = 0.5 * (ai - bi);
-            const double or_  = 0.5 * (ai + bi);
-            const double oi   = 0.5 * (br - ar);
-            const double wr   = ure[k];
-            const double wi   = uim[k];
-            const double tr   = wr * or_ - wi * oi;
-            const double ti   = wr * oi + wi * or_;
-            const double xr   = er + tr;
-            const double xi   = ei + ti;
-            const double yr   = er - tr;
-            const double yi   = ei - ti;
-            power_out[k]      = static_cast<float>(xr * xr + xi * xi);
-            power_out[mk]     = static_cast<float>(yr * yr + yi * yi);
+            const int    mk  = m_ - k;
+            const double ar  = z[2 * k];
+            const double ai  = z[2 * k + 1];
+            const double br  = z[2 * mk];
+            const double bi  = z[2 * mk + 1];
+            const double er  = 0.5 * (ar + br);
+            const double ei  = 0.5 * (ai - bi);
+            const double or_ = 0.5 * (ai + bi);
+            const double oi  = 0.5 * (br - ar);
+            const double wr  = ure[k];
+            const double wi  = uim[k];
+            const double tr  = wr * or_ - wi * oi;
+            const double ti  = wr * oi + wi * or_;
+            const double xr  = er + tr;
+            const double xi  = ei + ti;
+            const double yr  = er - tr;
+            const double yi  = ei - ti;
+            power_out[k]     = static_cast<float>(xr * xr + xi * xi);
+            power_out[mk]    = static_cast<float>(yr * yr + yi * yi);
         }
     }
 

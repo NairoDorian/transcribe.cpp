@@ -15,9 +15,8 @@
 // counts, and streaming vs batch. Strict IEEE arithmetic is required: this file
 // must be compiled without FMA contraction (-ffp-contract=off / fp_contract(off)).
 
-#include "transcribe-earshot-engine.h"
-
 #include "transcribe-batch-util.h"
+#include "transcribe-earshot-engine.h"
 
 #include <algorithm>
 #include <array>
@@ -84,7 +83,7 @@
 namespace transcribe::earshot::v2 {
 namespace {
 
-inline constexpr int64_t kFrameSize     = k_frame_samples;  // 256
+inline constexpr int64_t kFrameSize     = k_frame_samples;              // 256
 inline constexpr int64_t kContextFrames = 3;
 inline constexpr int64_t kWindowSize    = kFrameSize * kContextFrames;  // 768
 inline constexpr int64_t kPacked        = kWindowSize / 2;              // 384
@@ -153,7 +152,7 @@ struct EarshotWeights {
     alignas(64) std::array<int16_t, 2 * kHidden * kHeadHidden> head1_pairs{};
     alignas(64) std::array<int32_t, kHeadHidden> head1_bias{};
     alignas(64) std::array<int32_t, kHeadHidden> head2_weight{};
-    int32_t head2_bias = 0;
+    int32_t                           head2_bias = 0;
     std::array<int32_t, kSigmoidSize> sigmoid{};
 };
 
@@ -674,12 +673,12 @@ void v2_score_frames(const float * samples, int64_t n_samples, int n_threads, fl
     const int              threads = std::max(1, cores > 0 ? std::min(n_threads, static_cast<int>(cores)) : n_threads);
     const int              workers = (threads > 1 && frame_count >= 4 * kBatchTile) ? threads : 1;
 
-    const int64_t        block_frames = std::min(kBatchBlock, frame_count);
+    const int64_t         block_frames = std::min(kBatchBlock, frame_count);
     std::vector<RnnDrive> drive(static_cast<size_t>(block_frames));
-    std::vector<int16_t> h1(static_cast<size_t>(block_frames * kHidden));
-    std::vector<int16_t> h2(static_cast<size_t>(block_frames * kHidden));
-    alignas(64) int16_t  state1[kHidden];
-    alignas(64) int16_t  state2[kHidden];
+    std::vector<int16_t>  h1(static_cast<size_t>(block_frames * kHidden));
+    std::vector<int16_t>  h2(static_cast<size_t>(block_frames * kHidden));
+    alignas(64) int16_t   state1[kHidden];
+    alignas(64) int16_t   state2[kHidden];
     std::copy(w.rnn1.h0.begin(), w.rnn1.h0.end(), state1);
     std::copy(w.rnn2.h0.begin(), w.rnn2.h0.end(), state2);
 

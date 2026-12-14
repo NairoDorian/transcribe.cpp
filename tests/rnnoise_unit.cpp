@@ -7,6 +7,7 @@
 #include "wav.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -228,9 +229,62 @@ void test_golden(const std::vector<float> & in) {
     std::printf("kernels: %s by default, 4-wide matches bit for bit\n", wide ? "8-wide" : "4-wide");
 }
 
+void run_bench() {
+    // 60 min at 48 kHz = 360,000 frames of 480 samples (10 ms/frame).
+    // Loop a 10 s (1,000-frame) deterministic speech+noise buffer to avoid
+    // allocating ~690 MB of PCM while keeping every frame realistic.
+    constexpr size_t k_buf_frames   = 1000;
+    constexpr size_t k_total_frames = 360000;
+    constexpr double k_audio_ms     = 3600000.0;
+    constexpr int    k_reps         = 3;
+
+    std::vector<float> buf(k_buf_frames * rn::k_frame_size);
+    Lcg                rng;
+    for (size_t i = 0; i < buf.size(); ++i) {
+        const double t = static_cast<double>(i) / 48000.0;
+        buf[i] = static_cast<float>(6000.0 * std::sin(2.0 * 3.14159265358979323846 * 220.0 * t) +
+                                    2500.0 * std::sin(2.0 * 3.14159265358979323846 * 880.0 * t) + 1200.0 * rng.next());
+    }
+    std::vector<float> out_frame(rn::k_frame_size);
+
+    const bool orig_wide = rn::detail::set_wide_kernels(true);
+    std::printf("rnnoise bench: %zu frames (60.0 min @ 48 kHz), best of %d\n", k_total_frames, k_reps);
+
+    for (bool use_wide : { true, false }) {
+        rn::detail::set_wide_kernels(use_wide);
+        rn::Denoiser d;
+        // Warmup 10 s.
+        for (size_t f = 0; f < k_buf_frames; ++f) {
+            (void) d.process_frame(buf.data() + f * rn::k_frame_size, out_frame.data());
+        }
+        double best_ms = 1e30;
+        double sink    = 0.0;
+        for (int rep = 0; rep < k_reps; ++rep) {
+            d.reset();
+            const auto t0 = std::chrono::steady_clock::now();
+            for (size_t f = 0; f < k_total_frames; ++f) {
+                const float * in = buf.data() + (f % k_buf_frames) * rn::k_frame_size;
+                sink += d.process_frame(in, out_frame.data());
+            }
+            const auto   t1 = std::chrono::steady_clock::now();
+            const double ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
+            if (ms < best_ms) {
+                best_ms = ms;
+            }
+        }
+        std::printf("  %-8s  %8.2f ms  (%7.0fx RT)  [sink=%.1f]\n", use_wide ? "8-wide" : "4-wide", best_ms,
+                    k_audio_ms / best_ms, sink);
+    }
+    rn::detail::set_wide_kernels(orig_wide);
+}
+
 }  // namespace
 
 int main(int argc, char ** argv) {
+    if (argc >= 2 && std::strcmp(argv[1], "--bench") == 0) {
+        run_bench();
+        return EXIT_SUCCESS;
+    }
     const std::vector<float> golden = golden_input();
     if (argc == 3 && std::strcmp(argv[1], "--dump-input") == 0) {
         std::ofstream f(argv[2], std::ios::binary);

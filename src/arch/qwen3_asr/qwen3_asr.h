@@ -396,6 +396,12 @@ struct R2T2StreamState {
     // enforced on the shared side.
     size_t committed_bytes = 0;
 
+    // Monotonic high-water mark of the raw committed prefix (envelope +
+    // committed text). Prevents `build_stream_prefix` from rolling back behind
+    // bytes already committed to the dispatcher when a later tick revises the
+    // uncommitted tail into fewer tokens or emits EOS during a pause.
+    std::string locked_prefix_raw;
+
     // Generic prompting strings latched from run_params at stream_begin so
     // every decode tick passes vocabulary / prompt context into
     // encode_system_context.

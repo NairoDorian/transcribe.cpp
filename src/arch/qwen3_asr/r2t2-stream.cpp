@@ -201,6 +201,12 @@ std::string decode_rollback_prefix(const Tokenizer &            tok,
     }
 }
 
+void trim_trailing_ascii_space(std::string & s) {
+    while (!s.empty() && (s.back() == ' ' || s.back() == '\t' || s.back() == '\r' || s.back() == '\n')) {
+        s.pop_back();
+    }
+}
+
 // Reference build_stream_prefix: the text continuation seeded into the prompt
 // for this tick, derived from the text decoded so far.
 //
@@ -209,36 +215,41 @@ std::string decode_rollback_prefix(const Tokenizer &            tok,
 // empty, which is also what makes auto-detect work: with no seed the model
 // emits the "language X<asr_text>" envelope itself on the tick that starts
 // producing a transcript.
-std::string build_stream_prefix(const Tokenizer &   tok,
-                                const std::string & raw_decoded,
-                                int64_t             chunk_id,
-                                bool                final_flush) {
-    if (chunk_id < k_unfixed_chunk_num) {
+//
+// Both non-final and final ticks use decode_rollback_prefix so a rollback cut
+// never splits a multi-byte UTF-8 sequence into U+FFFD inside the prompt, and
+// once text has been committed (`st.locked_prefix_raw`), the prefix never rolls
+// back behind it when a tick revises the uncommitted tail into fewer tokens or
+// emits EOS on a pause.
+std::string build_stream_prefix(const Tokenizer & tok, const R2T2StreamState & st, bool final_flush) {
+    if (st.chunk_id < k_unfixed_chunk_num) {
         return {};
     }
-    const std::string raw_truncated = r2t2::truncate_at_pipe(raw_decoded);
+    const std::string raw_truncated = r2t2::truncate_at_pipe(st.raw_decoded);
     const auto        ids           = [&] {
         std::vector<int32_t> v;
         std::ignore = encode_with_tag(tok, raw_truncated, v);
         return v;
     }();
-    if (ids.empty()) {
-        return {};
+    std::string prefix;
+    if (!ids.empty()) {
+        int64_t k = k_unfixed_token_num;
+        if (!final_flush && k_rollback_punctuation && r2t2::ends_with_rollback_punctuation(raw_truncated)) {
+            k = 0;
+        }
+        prefix = r2t2::truncate_at_pipe(decode_rollback_prefix(tok, ids, k));
     }
-    if (final_flush) {
-        // The reference's finish_streaming_transcribe uses a fixed rollback
-        // without the replacement-character loop and never rolls back past the
-        // first token (max(1, ...)): on the last tick the whole utterance is
-        // already available, so there is no next tick to protect the prefix
-        // from, and holding back a token would drop it from the final text.
-        const int64_t end_index = std::max<int64_t>(1, static_cast<int64_t>(ids.size()) - k_unfixed_token_num);
-        return r2t2::truncate_at_pipe(r2t2::sanitize_utf8_lossy(tok.decode(ids.data(), static_cast<int>(end_index))));
+    if (!st.locked_prefix_raw.empty() && prefix.size() < st.locked_prefix_raw.size()) {
+        const bool raw_extends_locked =
+            raw_truncated.size() >= st.locked_prefix_raw.size() &&
+            raw_truncated.compare(0, st.locked_prefix_raw.size(), st.locked_prefix_raw) == 0;
+        const bool locked_extends_raw = raw_truncated.size() < st.locked_prefix_raw.size() &&
+                                        st.locked_prefix_raw.compare(0, raw_truncated.size(), raw_truncated) == 0;
+        if (raw_extends_locked || locked_extends_raw) {
+            prefix = st.locked_prefix_raw;
+        }
     }
-    int64_t k = k_unfixed_token_num;
-    if (k_rollback_punctuation && r2t2::ends_with_rollback_punctuation(raw_truncated)) {
-        k = 0;
-    }
-    return r2t2::truncate_at_pipe(decode_rollback_prefix(tok, ids, k));
+    return prefix;
 }
 
 // Byte length of the longest common prefix of `a` and `b`, floored to a UTF-8
@@ -283,10 +294,14 @@ struct TickOutcome {
 // the caller configured prompting at stream_begin; null otherwise.
 // `spec_k_drafts` stays at the default (-1) so `draft_tail` (the previous
 // tick's rollback tail) remains the speculation source.
-transcribe_status decode_tick(QwenAsrSession * cc, QwenAsrModel * cm, bool final_flush, TickOutcome * out) {
+transcribe_status decode_tick(QwenAsrSession * cc,
+                              QwenAsrModel *   cm,
+                              bool             final_flush,
+                              int              max_new_tokens,
+                              TickOutcome *    out) {
     R2T2StreamState & st = cc->r2t2;
 
-    const std::string prefix = build_stream_prefix(cm->tok, st.raw_decoded, st.chunk_id, final_flush);
+    const std::string prefix = build_stream_prefix(cm->tok, st, final_flush);
 
     // Continuation prompt: the forced-language seed (empty in auto-detect),
     // then the stable prefix as text. Both are token-level appendages after
@@ -328,7 +343,7 @@ transcribe_status decode_tick(QwenAsrSession * cc, QwenAsrModel * cm, bool final
     DecodePassResult        pass;
     const transcribe_status decode_status = run_decode_pass(
         cc, st.audio_accum.data(), static_cast<int>(st.audio_accum.size()), pass_params,
-        suffix_ids.empty() ? nullptr : &suffix_ids, k_max_new_tokens, &pass,
+        suffix_ids.empty() ? nullptr : &suffix_ids, max_new_tokens, &pass,
         draft_enabled() && !st.draft_tail.empty() ? &st.draft_tail : nullptr, &st.enc_cache, &st.mel_stream,
         /*kv_reuse=*/true, lang, probe);
     if (decode_status != TRANSCRIBE_OK) {
@@ -378,29 +393,37 @@ transcribe_status decode_tick(QwenAsrSession * cc, QwenAsrModel * cm, bool final
     // the end, or nothing at all when the text ends in punctuation (with
     // k_rollback_punctuation off, the hold-back always applies) or when the tag
     // has only just been emitted and there is no transcript after it yet.
+    // Warm-up ticks (chunk_id < k_unfixed_chunk_num) decode without committing:
+    // the next tick will re-decode from scratch with an empty prefix, so
+    // committing here would freeze the dispatcher's append-only prefix on the
+    // first refinement.
     std::vector<int32_t> current_ids;
     if (const transcribe_status st_enc = encode_with_tag(cm->tok, st.raw_decoded, current_ids);
         st_enc != TRANSCRIBE_OK) {
         return st_enc;
     }
-    int64_t k = k_unfixed_token_num;
-    if (k_rollback_punctuation && r2t2::ends_with_rollback_punctuation(st.raw_decoded)) {
-        k = 0;
+    std::string fixed_text;
+    if (st.chunk_id >= k_unfixed_chunk_num) {
+        int64_t k = k_unfixed_token_num;
+        if (k_rollback_punctuation && r2t2::ends_with_rollback_punctuation(st.raw_decoded)) {
+            k = 0;
+        }
+        if (r2t2::contains_asr_text_tag(st.raw_decoded) && r2t2::text_after_asr_tag(st.raw_decoded).empty()) {
+            k = 0;
+        }
+        fixed_text = decode_rollback_prefix(cm->tok, current_ids, k);
+        if (r2t2::contains_asr_text_tag(fixed_text)) {
+            fixed_text = r2t2::text_after_asr_tag(fixed_text);
+        } else if (st.force_language.empty()) {
+            // In auto-detect mode everything before the tag is metadata, not
+            // transcript. The rollback can strip the tag itself off the end, so
+            // gate on the tag being absent from the PREFIX rather than from the
+            // rebuilt raw_decoded_ above.
+            fixed_text.clear();
+        }
+        fixed_text = r2t2::truncate_at_pipe(fixed_text);
+        trim_trailing_ascii_space(fixed_text);
     }
-    if (r2t2::contains_asr_text_tag(st.raw_decoded) && r2t2::text_after_asr_tag(st.raw_decoded).empty()) {
-        k = 0;
-    }
-    std::string fixed_text = decode_rollback_prefix(cm->tok, current_ids, k);
-    if (r2t2::contains_asr_text_tag(fixed_text)) {
-        fixed_text = r2t2::text_after_asr_tag(fixed_text);
-    } else if (st.force_language.empty()) {
-        // In auto-detect mode everything before the tag is metadata, not
-        // transcript. The rollback can strip the tag itself off the end, so
-        // gate on the tag being absent from the PREFIX rather than from the
-        // rebuilt raw_decoded_ above.
-        fixed_text.clear();
-    }
-    fixed_text = r2t2::truncate_at_pipe(fixed_text);
 
     if (!r2t2::contains_asr_text_tag(st.raw_decoded) && st.force_language.empty()) {
         // Auto-detect and the model has not committed to a language yet:
@@ -417,6 +440,29 @@ transcribe_status decode_tick(QwenAsrSession * cc, QwenAsrModel * cm, bool final
         return TRANSCRIBE_OK;
     }
 
+    st.language = parsed.language;
+    st.text     = r2t2::truncate_at_pipe(parsed.text);
+
+    // Advance the monotonic locked raw prefix so subsequent ticks (and
+    // finalize) never roll back behind already-committed text.
+    if (st.chunk_id >= k_unfixed_chunk_num) {
+        const size_t new_committed = agreed_prefix_bytes(st.text, fixed_text);
+        if (new_committed > 0) {
+            std::string candidate_locked;
+            if (r2t2::contains_asr_text_tag(st.raw_decoded)) {
+                candidate_locked =
+                    r2t2::text_before_asr_tag(st.raw_decoded) + r2t2::kAsrTextTag + st.text.substr(0, new_committed);
+            } else {
+                candidate_locked = st.text.substr(0, new_committed);
+            }
+            if (st.locked_prefix_raw.empty() ||
+                (candidate_locked.size() > st.locked_prefix_raw.size() &&
+                 candidate_locked.compare(0, st.locked_prefix_raw.size(), st.locked_prefix_raw) == 0)) {
+                st.locked_prefix_raw = std::move(candidate_locked);
+            }
+        }
+    }
+
     // The next tick's speculation seed: the exact token suffix the NEXT tick
     // (chunk_id + 1) will re-derive after build_stream_prefix() trims the
     // committed continuation prefix from `current_ids`. Including initial ticks
@@ -428,6 +474,13 @@ transcribe_status decode_tick(QwenAsrSession * cc, QwenAsrModel * cm, bool final
         const int64_t next_k =
             (k_rollback_punctuation && r2t2::ends_with_rollback_punctuation(st.raw_decoded)) ? 0 : k_unfixed_token_num;
         std::ignore = decode_rollback_prefix(cm->tok, current_ids, next_k, &tail_from);
+        if (!st.locked_prefix_raw.empty() && st.raw_decoded.size() >= st.locked_prefix_raw.size() &&
+            st.raw_decoded.compare(0, st.locked_prefix_raw.size(), st.locked_prefix_raw) == 0) {
+            std::vector<int32_t> locked_ids;
+            if (encode_with_tag(cm->tok, st.locked_prefix_raw, locked_ids) == TRANSCRIBE_OK) {
+                tail_from = std::max(tail_from, std::min(locked_ids.size(), current_ids.size()));
+            }
+        }
     }
     if (tail_from == 0 && lang != nullptr && lang->probe() && st.force_language.empty() &&
         current_ids.size() >= lang->probe_ids.size() &&
@@ -453,8 +506,6 @@ transcribe_status decode_tick(QwenAsrSession * cc, QwenAsrModel * cm, bool final
     }
     st.draft_tail.assign(current_ids.begin() + static_cast<ptrdiff_t>(tail_from), current_ids.end());
 
-    st.language = parsed.language;
-    st.text     = r2t2::truncate_at_pipe(parsed.text);
     ++st.chunk_id;
 
     out->produced_text = true;
@@ -624,9 +675,23 @@ transcribe_status drain_chunks(QwenAsrSession * cc, bool final_flush, transcribe
             continue;
         }
 
+        // Final flush uses the full dynamic decode budget (0) so a fast stop or
+        // coalesced backlog never truncates trailing sentences at 32 tokens.
+        // Normal ticks up to 800 ms keep k_max_new_tokens (32); larger chunks
+        // or coalesced backlogs scale smoothly up to 256 tokens.
+        int max_new_tokens = 0;
+        if (!final_flush) {
+            constexpr size_t k_base_window_samples = 800 * 16;
+            max_new_tokens                         = k_max_new_tokens;
+            if (take > k_base_window_samples) {
+                const int scaled = static_cast<int>((static_cast<double>(take) / 16000.0) * 24.0) + 16;
+                max_new_tokens   = std::min(256, std::max(k_max_new_tokens, scaled));
+            }
+        }
+
         const int64_t t_tick_start = ggml_time_us();
         TickOutcome   tick;
-        status = decode_tick(cc, cm, final_flush, &tick);
+        status = decode_tick(cc, cm, final_flush, max_new_tokens, &tick);
         if (status != TRANSCRIBE_OK) {
             return status;
         }

@@ -143,6 +143,21 @@ was removed. Before Silero integration the fork's Earshot files were also called
   does not auto-wire the app or implement the proposed FireRed/Smart Turn cascade.
 - R2T2 has an explicit silence-skip opt-out. Preprocessing must preserve that
   family constraint and compare transcripts before changing audio retention.
+- **Fixed 2026-12-14 (R2T2 streaming prefix stability & finalize budget):**
+  `r2t2-stream.cpp` previously committed `fixed_text` during the two warm-up
+  ticks (`chunk_id < k_unfixed_chunk_num`) whose next tick re-decodes from
+  scratch, allowed `build_stream_prefix` to roll back behind already-committed
+  bytes when a later tick shortened the tail or emitted EOS on a pause (and
+  skipped the UTF-8 `U+FFFD` rollback guard on `final_flush`), committed
+  trailing ASCII whitespace that `strip_python` could drop, and capped
+  `final_flush` (and large coalesced ticks) at `k_max_new_tokens = 32`. Warm-up
+  ticks no longer commit, `locked_prefix_raw` enforces a monotonic prefix floor,
+  `fixed_text` trims trailing ASCII whitespace, `final_flush` uses
+  `decode_rollback_prefix` and passes `max_new_tokens = 0` (the dynamic offline
+  budget), and non-final ticks covering > 800 ms scale up to 256 tokens. On the
+  app side, FreeSpeech also reads authoritative `StreamText::full` at finalize
+  and reconciles any diverged prefix during feed, matching the `transcribe.h`
+  contract.
 
 ## History of the VAD branch
 

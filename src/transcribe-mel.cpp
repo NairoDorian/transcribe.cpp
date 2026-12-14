@@ -199,11 +199,112 @@ void dft_naive_f32(const float * in, int N, const float * cos_lut, const float *
     }
 }
 
-// Cooley-Tukey mixed-radix FFT. Recursively halves while N is even and
-// falls back to naive DFT on odd leaves. Algorithm lifted from
-// whisper.cpp (src/whisper.cpp::fft); lines up with our need to STFT
-// Whisper's n_fft=400 = 2^4 * 5^2 efficiently (25-point DFT leaves,
-// four levels of radix-2 butterflies above).
+// 5-point real DFT using symmetric real-input structure (12 multiplies vs 50
+// in dft_naive_f32, zero integer modulo).
+void dft5_real_f32(const float * in, float * out) noexcept {
+    constexpr float kC1 = 0.30901699437494742410f;   // cos(2*pi/5)
+    constexpr float kS1 = 0.95105651629515357212f;   // sin(2*pi/5)
+    constexpr float kC2 = -0.80901699437494742410f;  // cos(4*pi/5)
+    constexpr float kS2 = 0.58778525229247312917f;   // sin(4*pi/5)
+
+    const float x0 = in[0];
+    const float t1 = in[1] + in[4];
+    const float t2 = in[2] + in[3];
+    const float t3 = in[1] - in[4];
+    const float t4 = in[2] - in[3];
+
+    out[0] = x0 + t1 + t2;
+    out[1] = 0.0f;
+
+    const float r1 = x0 + kC1 * t1 + kC2 * t2;
+    const float i1 = -(kS1 * t3 + kS2 * t4);
+    const float r2 = x0 + kC2 * t1 + kC1 * t2;
+    const float i2 = -(kS2 * t3 - kS1 * t4);
+
+    out[2] = r1;
+    out[3] = i1;
+    out[4] = r2;
+    out[5] = i2;
+    out[6] = r2;
+    out[7] = -i2;
+    out[8] = r1;
+    out[9] = -i1;
+}
+
+// 25-point real DFT via 5x5 Cooley-Tukey radix-5 decomposition (the odd leaf
+// of Whisper/Qwen3-ASR n_fft=400 = 16*25). Uses the precomputed cos/sin LUT
+// with zero modulo in the inner loop (~6x fewer ops than dft_naive_f32(25)).
+void dft25_real_f32(const float * in,
+                    const float * cos_lut,
+                    const float * sin_lut,
+                    int           lut_size,
+                    float *       out) noexcept {
+    constexpr float kC1 = 0.30901699437494742410f;
+    constexpr float kS1 = 0.95105651629515357212f;
+    constexpr float kC2 = -0.80901699437494742410f;
+    constexpr float kS2 = 0.58778525229247312917f;
+
+    float sub_in[5];
+    float sub_out[5][10];
+    for (int r = 0; r < 5; ++r) {
+        for (int i = 0; i < 5; ++i) {
+            sub_in[i] = in[5 * i + r];
+        }
+        dft5_real_f32(sub_in, sub_out[r]);
+    }
+
+    const int step = lut_size / 25;
+    for (int k = 0; k < 5; ++k) {
+        float yr[5];
+        float yi[5];
+        yr[0] = sub_out[0][2 * k];
+        yi[0] = sub_out[0][2 * k + 1];
+        for (int r = 1; r < 5; ++r) {
+            const int   idx = r * k * step;  // r<=4, k<=4 => r*k <= 16 < 25
+            const float wr  = cos_lut[idx];
+            const float wi  = -sin_lut[idx];
+            const float sr  = sub_out[r][2 * k];
+            const float si  = sub_out[r][2 * k + 1];
+            yr[r]           = sr * wr - si * wi;
+            yi[r]           = sr * wi + si * wr;
+        }
+
+        const float a1r = yr[1] + yr[4];
+        const float a1i = yi[1] + yi[4];
+        const float a2r = yr[2] + yr[3];
+        const float a2i = yi[2] + yi[3];
+        const float d1r = yr[1] - yr[4];
+        const float d1i = yi[1] - yi[4];
+        const float d2r = yr[2] - yr[3];
+        const float d2i = yi[2] - yi[3];
+
+        out[2 * k]     = yr[0] + a1r + a2r;
+        out[2 * k + 1] = yi[0] + a1i + a2i;
+
+        const float m1r = yr[0] + kC1 * a1r + kC2 * a2r;
+        const float m1i = yi[0] + kC1 * a1i + kC2 * a2i;
+        const float n1r = kS1 * d1i + kS2 * d2i;
+        const float n1i = -(kS1 * d1r + kS2 * d2r);
+
+        const float m2r = yr[0] + kC2 * a1r + kC1 * a2r;
+        const float m2i = yi[0] + kC2 * a1i + kC1 * a2i;
+        const float n2r = kS2 * d1i - kS1 * d2i;
+        const float n2i = -(kS2 * d1r - kS1 * d2r);
+
+        out[2 * (k + 5)]      = m1r + n1r;
+        out[2 * (k + 5) + 1]  = m1i + n1i;
+        out[2 * (k + 20)]     = m1r - n1r;
+        out[2 * (k + 20) + 1] = m1i - n1i;
+        out[2 * (k + 10)]     = m2r + n2r;
+        out[2 * (k + 10) + 1] = m2i + n2i;
+        out[2 * (k + 15)]     = m2r - n2r;
+        out[2 * (k + 15) + 1] = m2i - n2i;
+    }
+}
+
+// Cooley-Tukey mixed-radix FFT. Recursively halves while N is even and uses
+// radix-5 butterflies for N=25 / N=5 (Whisper/Qwen3-ASR n_fft=400 = 2^4 * 5^2)
+// or naive DFT on other odd leaves.
 //
 // Buffer contract:
 //   in    : 2*N floats. First N hold the real input; second N are
@@ -214,6 +315,14 @@ void mixed_radix_fft_f32(float * in, int N, const float * cos_lut, const float *
     if (N == 1) {
         out[0] = in[0];
         out[1] = 0.0f;
+        return;
+    }
+    if (N == 5) {
+        dft5_real_f32(in, out);
+        return;
+    }
+    if (N == 25) {
+        dft25_real_f32(in, cos_lut, sin_lut, lut_size, out);
         return;
     }
     if (N & 1) {
@@ -247,106 +356,6 @@ void mixed_radix_fft_f32(float * in, int N, const float * cos_lut, const float *
         out[2 * (k + half_N)]     = even_fft[2 * k] - w_re * re_odd + w_im * im_odd;
         out[2 * (k + half_N) + 1] = even_fft[2 * k + 1] - w_re * im_odd - w_im * re_odd;
     }
-}
-
-void fft_radix2(double * data, int n) {
-    // Bit-reversal permutation.
-    int j = 0;
-    for (int i = 1; i < n; ++i) {
-        int bit = n >> 1;
-        for (; j & bit; bit >>= 1) {
-            j ^= bit;
-        }
-        j ^= bit;
-        if (i < j) {
-            std::swap(data[2 * i], data[2 * j]);
-            std::swap(data[2 * i + 1], data[2 * j + 1]);
-        }
-    }
-    // Cooley-Tukey butterflies. Twiddle factors are computed
-    // incrementally per butterfly group; this drifts by a few ULPs
-    // for very large n but is bit-stable for n=512.
-    for (int len = 2; len <= n; len <<= 1) {
-        const double ang     = -2.0 * M_PI / static_cast<double>(len);
-        const double wlen_re = std::cos(ang);
-        const double wlen_im = std::sin(ang);
-        for (int i = 0; i < n; i += len) {
-            double w_re = 1.0;
-            double w_im = 0.0;
-            for (int k = 0; k < len / 2; ++k) {
-                const int    a      = 2 * (i + k);
-                const int    b      = 2 * (i + k + len / 2);
-                const double u_re   = data[a];
-                const double u_im   = data[a + 1];
-                const double v_re   = data[b] * w_re - data[b + 1] * w_im;
-                const double v_im   = data[b] * w_im + data[b + 1] * w_re;
-                data[a]             = u_re + v_re;
-                data[a + 1]         = u_im + v_im;
-                data[b]             = u_re - v_re;
-                data[b + 1]         = u_im - v_im;
-                const double tmp_re = w_re * wlen_re - w_im * wlen_im;
-                const double tmp_im = w_re * wlen_im + w_im * wlen_re;
-                w_re                = tmp_re;
-                w_im                = tmp_im;
-            }
-        }
-    }
-}
-
-static inline double compute_filterbank_dot(const float * fb_row,
-                                            const float * pwr,
-                                            int           k_begin,
-                                            int           k_end,
-                                            int           n_freq,
-                                            bool          disable_simd) {
-#if defined(__AVX2__) && (defined(__FMA__) || defined(_MSC_VER))
-    if (!disable_simd) {
-        __m256d acc0 = _mm256_setzero_pd();
-        __m256d acc1 = _mm256_setzero_pd();
-        int     k    = k_begin;
-        for (; k + 7 < k_end && k + 7 < n_freq; k += 8) {
-            __m128  a_lo = _mm_loadu_ps(fb_row + k);
-            __m128  b_lo = _mm_loadu_ps(pwr + k);
-            __m256d a_d0 = _mm256_cvtps_pd(a_lo);
-            __m256d b_d0 = _mm256_cvtps_pd(b_lo);
-            acc0         = _mm256_fmadd_pd(a_d0, b_d0, acc0);
-
-            __m128  a_hi = _mm_loadu_ps(fb_row + k + 4);
-            __m128  b_hi = _mm_loadu_ps(pwr + k + 4);
-            __m256d a_d1 = _mm256_cvtps_pd(a_hi);
-            __m256d b_d1 = _mm256_cvtps_pd(b_hi);
-            acc1         = _mm256_fmadd_pd(a_d1, b_d1, acc1);
-        }
-        for (; k + 3 < k_end && k + 3 < n_freq; k += 4) {
-            __m128  a_lo = _mm_loadu_ps(fb_row + k);
-            __m128  b_lo = _mm_loadu_ps(pwr + k);
-            __m256d a_d  = _mm256_cvtps_pd(a_lo);
-            __m256d b_d  = _mm256_cvtps_pd(b_lo);
-            acc0         = _mm256_fmadd_pd(a_d, b_d, acc0);
-        }
-        acc0 = _mm256_add_pd(acc0, acc1);
-        alignas(32) double vals[4];
-        _mm256_storeu_pd(vals, acc0);
-        double sum = vals[0] + vals[1] + vals[2] + vals[3];
-        for (; k < k_end && k < n_freq; ++k) {
-            sum += static_cast<double>(fb_row[k]) * static_cast<double>(pwr[k]);
-        }
-        return sum;
-    }
-#endif
-    (void) disable_simd;
-    double sum = 0.0;
-    int    k   = k_begin;
-    for (; k < n_freq - 3 && k < k_end; k += 4) {
-        sum += static_cast<double>(fb_row[k]) * static_cast<double>(pwr[k]) +
-               static_cast<double>(fb_row[k + 1]) * static_cast<double>(pwr[k + 1]) +
-               static_cast<double>(fb_row[k + 2]) * static_cast<double>(pwr[k + 2]) +
-               static_cast<double>(fb_row[k + 3]) * static_cast<double>(pwr[k + 3]);
-    }
-    for (; k < n_freq && k < k_end; ++k) {
-        sum += static_cast<double>(fb_row[k]) * static_cast<double>(pwr[k]);
-    }
-    return sum;
 }
 
 // One frame of the fused non-pow2 pipeline: window -> mixed-radix FFT ->
@@ -501,9 +510,12 @@ MelFrontend::MelFrontend(const MelConfig & cfg) : cfg_(cfg) {
         }
     }
 
-    // Sin/cos LUT for the mixed-radix FFT. Only the non-pow2 path
-    // consumes it; pow2 sizes go through fft_radix2 (Linux) or vDSP
-    // (Apple), both of which carry their own twiddle factors.
+    window_f32_.resize(static_cast<size_t>(cfg.n_fft));
+    for (int i = 0; i < cfg.n_fft; ++i) {
+        window_f32_[static_cast<size_t>(i)] = static_cast<float>(window_[static_cast<size_t>(i)]);
+    }
+
+    // Sin/cos LUT for non-pow2 mixed-radix FFT, or precomputed real-FFT for pow2.
     const bool n_fft_is_pow2 = ((cfg.n_fft > 0) && ((cfg.n_fft & (cfg.n_fft - 1)) == 0));
     if (!n_fft_is_pow2) {
         cos_lut_.resize(cfg.n_fft);
@@ -515,6 +527,8 @@ MelFrontend::MelFrontend(const MelConfig & cfg) : cfg_(cfg) {
             cos_lut_[i]        = static_cast<float>(std::cos(theta));
             sin_lut_[i]        = static_cast<float>(std::sin(theta));
         }
+    } else {
+        fft_pow2_.init(cfg.n_fft);
     }
 }
 
@@ -714,15 +728,10 @@ transcribe_status MelFrontend::compute_incremental(MelStreamState &     state,
             }
         }
 
-        std::vector<float> window_f32(static_cast<size_t>(n_fft));
-        for (int i = 0; i < n_fft; ++i) {
-            window_f32[static_cast<size_t>(i)] = static_cast<float>(window_[static_cast<size_t>(i)]);
-        }
-
         FusedFrameStepper step{};
         step.padded       = region.data();
         step.padded_off   = 0;
-        step.window       = window_f32.data();
+        step.window       = window_f32_.data();
         step.n_fft        = n_fft;
         step.n_freq       = n_freq;
         step.n_mels       = n_mels;
@@ -888,13 +897,11 @@ transcribe_status MelFrontend::compute(const float *        pcm,
     const bool n_fft_is_pow2 = ((n_fft > 0) && ((n_fft & (n_fft - 1)) == 0));
 
     std::vector<float>  padded_f32;
-    std::vector<float>  window_f32;
     std::vector<double> padded;
 
     if (!n_fft_is_pow2) {
         // FP32 path: pre-emphasis (or copy) directly into the middle of
-        // padded_f32, then reflect/zero-pad in place. window_ is
-        // downcast once for the worker.
+        // padded_f32, then reflect/zero-pad in place.
         padded_f32.resize(n_samples + 2 * static_cast<size_t>(pad));
         if (cfg_.pre_emphasis != 0.0f) {
             const float alpha = cfg_.pre_emphasis;
@@ -906,9 +913,6 @@ transcribe_status MelFrontend::compute(const float *        pcm,
             std::memcpy(padded_f32.data() + pad, pcm, n_samples * sizeof(float));
         }
         if (use_reflect) {
-            // padded[i] = src[pad - i] for i in [0, pad). After writing
-            // src into padded_f32[pad..pad+n_samples), this becomes
-            // padded_f32[i] = padded_f32[2*pad - i].
             for (int i = 0; i < pad; ++i) {
                 padded_f32[i] = padded_f32[2 * pad - i];
             }
@@ -920,49 +924,38 @@ transcribe_status MelFrontend::compute(const float *        pcm,
             std::memset(padded_f32.data(), 0, static_cast<size_t>(pad) * sizeof(float));
             std::memset(padded_f32.data() + pad + n_samples, 0, static_cast<size_t>(pad) * sizeof(float));
         }
-
-        window_f32.resize(n_fft);
-        for (int i = 0; i < n_fft; ++i) {
-            window_f32[i] = static_cast<float>(window_[i]);
-        }
     } else {
-        // FP64 path (Parakeet, Cohere): unchanged. emph buffer + fp64
-        // padded, identical to the original implementation.
-        std::vector<double> emph(n_samples);
+        // FP64 path (Parakeet, Cohere): pre-emphasis directly into padded
+        // (avoids an extra emph allocation and memcpy).
+        const size_t dst_off = no_pad ? 0 : static_cast<size_t>(pad);
+        if (no_pad) {
+            padded.resize(n_samples + static_cast<size_t>(n_fft - win), 0.0);
+        } else {
+            padded.resize(n_samples + 2 * static_cast<size_t>(pad));
+        }
         if (cfg_.pre_emphasis != 0.0f) {
             const double alpha = static_cast<double>(cfg_.pre_emphasis);
-            emph[0]            = static_cast<double>(pcm[0]);
+            padded[dst_off]    = static_cast<double>(pcm[0]);
             for (size_t i = 1; i < n_samples; ++i) {
-                emph[i] = static_cast<double>(pcm[i]) - alpha * static_cast<double>(pcm[i - 1]);
+                padded[dst_off + i] = static_cast<double>(pcm[i]) - alpha * static_cast<double>(pcm[i - 1]);
             }
         } else {
             for (size_t i = 0; i < n_samples; ++i) {
-                emph[i] = static_cast<double>(pcm[i]);
+                padded[dst_off + i] = static_cast<double>(pcm[i]);
             }
         }
-
-        if (no_pad) {
-            // PyTorch center=False: no input padding. Sized so that the
-            // last frame (start=(n_frames-1)*hop) can read n_fft samples
-            // without overflowing. The trailing (n_fft - win_length) slots
-            // beyond the data are read but always multiplied by zero in
-            // the left-aligned window, so their value is irrelevant.
-            padded.resize(n_samples + static_cast<size_t>(n_fft - win), 0.0);
-            std::memcpy(padded.data(), emph.data(), n_samples * sizeof(double));
-        } else {
-            padded.resize(n_samples + 2 * static_cast<size_t>(pad));
+        if (!no_pad) {
             if (use_reflect) {
                 for (int i = 0; i < pad; ++i) {
-                    padded[i] = emph[static_cast<size_t>(pad - i)];
+                    padded[static_cast<size_t>(i)] = padded[static_cast<size_t>(2 * pad - i)];
                 }
-                std::memcpy(padded.data() + pad, emph.data(), n_samples * sizeof(double));
                 for (int i = 0; i < pad; ++i) {
-                    padded[static_cast<size_t>(pad) + n_samples + i] = emph[n_samples - 2 - static_cast<size_t>(i)];
+                    padded[dst_off + n_samples + static_cast<size_t>(i)] =
+                        padded[dst_off + n_samples - 2 - static_cast<size_t>(i)];
                 }
             } else {
                 std::memset(padded.data(), 0, static_cast<size_t>(pad) * sizeof(double));
-                std::memcpy(padded.data() + pad, emph.data(), n_samples * sizeof(double));
-                std::memset(padded.data() + pad + n_samples, 0, static_cast<size_t>(pad) * sizeof(double));
+                std::memset(padded.data() + dst_off + n_samples, 0, static_cast<size_t>(pad) * sizeof(double));
             }
         }
     }
@@ -998,27 +991,25 @@ transcribe_status MelFrontend::compute(const float *        pcm,
     if (stft_threads <= 0) {
         stft_threads = default_n_threads();
     }
-    if (stft_threads > n_frames) {
-        stft_threads = std::max(1, n_frames);
+    // Avoid spawning OS threads for short chunks (e.g. streaming mel chunks
+    // of 16-60 frames where thread launch costs more than the STFT itself).
+    const int max_useful_threads = std::max(1, n_frames / 32);
+    if (stft_threads > max_useful_threads) {
+        stft_threads = max_useful_threads;
     }
 
-    // Per-thread worker dispatcher. Strided frame assignment (stride =
-    // stft_threads) keeps load balanced and per-thread memory access
-    // patterns mostly sequential. run_on_threads joins every thread and
-    // hands worker exceptions back to the caller.
     auto run_threaded = [&](auto && worker) {
-        run_on_threads(stft_threads, worker);
+        if (stft_threads <= 1) {
+            worker(0);
+        } else {
+            run_on_threads(stft_threads, worker);
+        }
     };
 
     if (!n_fft_is_pow2) {
-        // Fused worker: window mul → mixed-radix FFT → power → mel
-        // matmul + log → log_mel, all fp32, all per-frame on this thread.
-        // The per-frame body lives in FusedFrameStepper so that the
-        // incremental path (compute_incremental) runs the identical
-        // arithmetic on the identical padded values.
         FusedFrameStepper step{};
         step.padded       = padded_f32.data();
-        step.window       = window_f32.data();
+        step.window       = window_f32_.data();
         step.n_fft        = n_fft;
         step.n_freq       = n_freq;
         step.n_mels       = n_mels;
@@ -1043,13 +1034,11 @@ transcribe_status MelFrontend::compute(const float *        pcm,
         };
         run_threaded(worker);
     } else {
-        // pow2 paths (Parakeet, Cohere): unchanged structure. FFT
-        // worker writes shared power[]; post-pass does the matmul +
-        // log.
+        // pow2 paths (Parakeet, Cohere, Nemotron, Canary, GigaAM, Sortformer).
+#if defined(__APPLE__) || TRANSCRIBE_HAS_BLAS
         std::vector<float> power(static_cast<size_t>(n_frames) * static_cast<size_t>(n_freq));
 
-#ifdef __APPLE__
-        // vDSP real-input FFT (fp64, vectorized via Accelerate SIMD).
+#    ifdef __APPLE__
         int log2n = 0;
         {
             int tmp = n_fft;
@@ -1059,15 +1048,9 @@ transcribe_status MelFrontend::compute(const float *        pcm,
             }
         }
 
-        // A single FFTSetupD is shared across threads: it stores
-        // precomputed twiddle factors, not transient state. vDSP's
-        // forward FFT is thread-safe given per-thread split-complex
-        // buffers.
         FFTSetupD    fft_setup = vDSP_create_fftsetupD(log2n, FFT_RADIX2);
         const size_t half_n    = static_cast<size_t>(n_fft / 2);
 
-        // Destroyed on every exit, including a worker exception rethrown by
-        // run_threaded.
         struct FftSetupGuard {
             FFTSetupD setup;
 
@@ -1086,9 +1069,6 @@ transcribe_status MelFrontend::compute(const float *        pcm,
                     fft_imag[k] = padded[start + 2 * k + 1] * window_[2 * k + 1];
                 }
                 vDSP_fft_zripD(fft_setup, &split, 1, log2n, FFT_FORWARD);
-                // vDSP output is 2x the standard DFT, so power is 4x.
-                // realp[0]=DC*2, imagp[0]=Nyquist*2, otherwise complex
-                // pairs in (realp[k], imagp[k]).
                 float * pwr_row    = power.data() + static_cast<size_t>(t) * n_freq;
                 pwr_row[0]         = static_cast<float>(fft_real[0] * fft_real[0] * 0.25);
                 pwr_row[n_fft / 2] = static_cast<float>(fft_imag[0] * fft_imag[0] * 0.25);
@@ -1098,26 +1078,18 @@ transcribe_status MelFrontend::compute(const float *        pcm,
             }
         };
         run_threaded(worker);
-#else
-        // Hand-rolled radix-2 Cooley-Tukey FFT fallback for non-Apple.
+#    else
         auto worker = [&](int tid) {
-            std::vector<double> frame(2 * static_cast<size_t>(n_fft));
+            std::vector<double> scratch(fft_pow2_.scratch_doubles());
             for (int t = tid; t < n_frames; t += stft_threads) {
-                const size_t start = static_cast<size_t>(t) * static_cast<size_t>(hop);
-                for (int k = 0; k < n_fft; ++k) {
-                    frame[2 * static_cast<size_t>(k)]     = padded[start + static_cast<size_t>(k)] * window_[k];
-                    frame[2 * static_cast<size_t>(k) + 1] = 0.0;
-                }
-                fft_radix2(frame.data(), n_fft);
-                float * pwr_row = power.data() + static_cast<size_t>(t) * n_freq;
-                compute_power_spectrum_f64_to_f32(frame.data(), pwr_row, static_cast<size_t>(n_freq));
+                const size_t start   = static_cast<size_t>(t) * static_cast<size_t>(hop);
+                float *      pwr_row = power.data() + static_cast<size_t>(t) * n_freq;
+                fft_pow2_.windowed_power_spectrum_f32(padded.data() + start, window_.data(), pwr_row, scratch.data());
             }
         };
         run_threaded(worker);
-#endif
+#    endif
 
-        // pow2 post-pass matmul + log → log_mel.
-#if defined(__APPLE__) || TRANSCRIBE_HAS_BLAS
         // C = A @ B^T  where A=[n_mels, n_freq], B=[n_frames, n_freq].
         cblas_sgemm(CblasRowMajor, CblasNoTrans, CblasTrans, n_mels, n_frames, n_freq, 1.0f, mel_fb_.data(), n_freq,
                     power.data(), n_freq, 0.0f, log_mel.data(), n_frames);
@@ -1140,10 +1112,6 @@ transcribe_status MelFrontend::compute(const float *        pcm,
                     log_mel[i] = static_cast<float>(std::log10(v));
                 }
             } else if (cfg_.log_clamp_min > 0.0f) {
-                // LASR/MedASR: natural log with explicit floor-clamp
-                // (vs NeMo's log(x + kLogEps)). Differs only in the small-
-                // power regime; the clamp keeps the result bounded at
-                // log(clamp_min) instead of plunging to -log(kLogEps).
                 const float clamp = cfg_.log_clamp_min;
                 for (size_t i = 0; i < total; ++i) {
                     float v = log_mel[i];
@@ -1159,22 +1127,23 @@ transcribe_status MelFrontend::compute(const float *        pcm,
             }
         }
 #else
-        // Scalar fused matmul + log fallback (no BLAS available). This is the
-        // shipped path for the pow2 families on every non-Apple build without a
-        // system BLAS, so it runs on the same strided frame split as the FFT
-        // worker above rather than single-threaded. Frames are independent
-        // (each writes its own column of log_mel), so the split changes no
-        // arithmetic. Band spans are the same bit-exact restriction the
-        // non-pow2 worker uses.
-        auto matmul_worker = [&](int tid) {
+        // Fused single-pass worker (no BLAS): window + precomputed real FFT +
+        // power + sparse SIMD mel filterbank + log in one pass per frame.
+        // Eliminates both the [n_frames, n_freq] power buffer and a second
+        // thread-team spawn/join while keeping the power spectrum L1-hot.
+        auto fused_worker = [&](int tid) {
+            std::vector<double> scratch(fft_pow2_.scratch_doubles());
+            std::vector<float>  pwr(static_cast<size_t>(n_freq));
             for (int t = tid; t < n_frames; t += stft_threads) {
-                const float * pwr = power.data() + static_cast<size_t>(t) * n_freq;
+                const size_t start = static_cast<size_t>(t) * static_cast<size_t>(hop);
+                fft_pow2_.windowed_power_spectrum_f32(padded.data() + start, window_.data(), pwr.data(),
+                                                      scratch.data());
                 for (int m = 0; m < n_mels; ++m) {
                     const float * fb_row  = mel_fb_.data() + static_cast<size_t>(m) * n_freq;
                     const int     k_end   = fb_end_[static_cast<size_t>(m)];
                     const int     k_begin = (fb_begin_[static_cast<size_t>(m)] / 4) * 4;
-                    double        sum = compute_filterbank_dot(fb_row, pwr, k_begin, k_end, n_freq, disable_mel_simd);
-                    float         result;
+                    double sum = compute_filterbank_dot(fb_row, pwr.data(), k_begin, k_end, n_freq, disable_mel_simd);
+                    float  result;
                     if (db_mode) {
                         if (sum < db_floor) {
                             sum = db_floor;
@@ -1198,13 +1167,12 @@ transcribe_status MelFrontend::compute(const float *        pcm,
                 }
             }
         };
-        run_threaded(matmul_worker);
+        run_threaded(fused_worker);
 #endif
     }
 
     std::vector<double>().swap(padded);
     std::vector<float>().swap(padded_f32);
-    std::vector<float>().swap(window_f32);
 
     // ---- 5s. SpeechBrain sentence-mean normalize ----
     // log_mel already holds 10*log10(max(x, amin)). Top-dB floor over time

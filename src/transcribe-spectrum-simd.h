@@ -211,4 +211,80 @@ inline void compute_power_spectrum_f64_to_f32(const double * raw_complex,
     }
 }
 
+// Sparse-range dot product of two float arrays accumulated in fp64.
+// Used by MelFrontend and KaldiFbankFrontend for mel filterbank projection.
+inline double compute_filterbank_dot(const float * fb_row,
+                                     const float * pwr,
+                                     int           k_begin,
+                                     int           k_end,
+                                     int           n_freq,
+                                     bool          disable_simd = false) noexcept {
+#if defined(__AVX2__) && (defined(__FMA__) || defined(_MSC_VER))
+    if (!disable_simd) {
+        __m256d acc0 = _mm256_setzero_pd();
+        __m256d acc1 = _mm256_setzero_pd();
+        int     k    = k_begin;
+        for (; k + 7 < k_end && k + 7 < n_freq; k += 8) {
+            __m128  a_lo = _mm_loadu_ps(fb_row + k);
+            __m128  b_lo = _mm_loadu_ps(pwr + k);
+            __m256d a_d0 = _mm256_cvtps_pd(a_lo);
+            __m256d b_d0 = _mm256_cvtps_pd(b_lo);
+            acc0         = _mm256_fmadd_pd(a_d0, b_d0, acc0);
+
+            __m128  a_hi = _mm_loadu_ps(fb_row + k + 4);
+            __m128  b_hi = _mm_loadu_ps(pwr + k + 4);
+            __m256d a_d1 = _mm256_cvtps_pd(a_hi);
+            __m256d b_d1 = _mm256_cvtps_pd(b_hi);
+            acc1         = _mm256_fmadd_pd(a_d1, b_d1, acc1);
+        }
+        for (; k + 3 < k_end && k + 3 < n_freq; k += 4) {
+            __m128  a_lo = _mm_loadu_ps(fb_row + k);
+            __m128  b_lo = _mm_loadu_ps(pwr + k);
+            __m256d a_d  = _mm256_cvtps_pd(a_lo);
+            __m256d b_d  = _mm256_cvtps_pd(b_lo);
+            acc0         = _mm256_fmadd_pd(a_d, b_d, acc0);
+        }
+        acc0 = _mm256_add_pd(acc0, acc1);
+        alignas(32) double vals[4];
+        _mm256_storeu_pd(vals, acc0);
+        double sum = vals[0] + vals[1] + vals[2] + vals[3];
+        for (; k < k_end && k < n_freq; ++k) {
+            sum += static_cast<double>(fb_row[k]) * static_cast<double>(pwr[k]);
+        }
+        return sum;
+    }
+#elif defined(__ARM_NEON) && defined(__aarch64__)
+    if (!disable_simd) {
+        float64x2_t acc0 = vdupq_n_f64(0.0);
+        float64x2_t acc1 = vdupq_n_f64(0.0);
+        int         k    = k_begin;
+        for (; k + 3 < k_end && k + 3 < n_freq; k += 4) {
+            float32x4_t a = vld1q_f32(fb_row + k);
+            float32x4_t b = vld1q_f32(pwr + k);
+            acc0          = vfmaq_f64(acc0, vcvt_f64_f32(vget_low_f32(a)), vcvt_f64_f32(vget_low_f32(b)));
+            acc1          = vfmaq_f64(acc1, vcvt_f64_f32(vget_high_f32(a)), vcvt_f64_f32(vget_high_f32(b)));
+        }
+        float64x2_t tot = vaddq_f64(acc0, acc1);
+        double      sum = vgetq_lane_f64(tot, 0) + vgetq_lane_f64(tot, 1);
+        for (; k < k_end && k < n_freq; ++k) {
+            sum += static_cast<double>(fb_row[k]) * static_cast<double>(pwr[k]);
+        }
+        return sum;
+    }
+#endif
+    (void) disable_simd;
+    double sum = 0.0;
+    int    k   = k_begin;
+    for (; k < n_freq - 3 && k < k_end; k += 4) {
+        sum += static_cast<double>(fb_row[k]) * static_cast<double>(pwr[k]) +
+               static_cast<double>(fb_row[k + 1]) * static_cast<double>(pwr[k + 1]) +
+               static_cast<double>(fb_row[k + 2]) * static_cast<double>(pwr[k + 2]) +
+               static_cast<double>(fb_row[k + 3]) * static_cast<double>(pwr[k + 3]);
+    }
+    for (; k < n_freq && k < k_end; ++k) {
+        sum += static_cast<double>(fb_row[k]) * static_cast<double>(pwr[k]);
+    }
+    return sum;
+}
+
 }  // namespace transcribe

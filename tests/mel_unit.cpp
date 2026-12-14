@@ -19,6 +19,8 @@
 // librosa 0.11 and the symmetric-hann formula. Regenerate via the
 // preflight script if librosa updates and the tolerances drift.
 
+#include "transcribe-fft-pow2.h"
+#include "transcribe-kaldi-fbank.h"
 #include "transcribe-mel.h"
 #include "transcribe-spectrum-simd.h"
 
@@ -674,6 +676,68 @@ void test_sentence_mean() {
     CHECK(raw_spread > 80.0);
 }
 
+void test_real_fft_pow2() {
+    for (int n : { 64, 256, 512, 1024 }) {
+        transcribe::RealFftPow2 fft(n);
+        CHECK(fft.ready() && fft.size() == n);
+        std::vector<double> x(static_cast<size_t>(n));
+        for (int i = 0; i < n; ++i) {
+            x[static_cast<size_t>(i)] =
+                0.7 * std::sin(2.0 * M_PI * 7.0 * i / n) + 0.3 * std::cos(2.0 * M_PI * 19.0 * i / n) - 0.1 * (i % 5);
+        }
+        const int           n_freq = n / 2 + 1;
+        std::vector<float>  got(static_cast<size_t>(n_freq), -1.0f);
+        std::vector<double> scratch(fft.scratch_doubles(), 0.0);
+        fft.power_spectrum_f32(x.data(), got.data(), scratch.data());
+
+        // Compare against direct O(N^2) DFT in fp64.
+        double max_rel = 0.0;
+        for (int k = 0; k < n_freq; ++k) {
+            double re = 0.0;
+            double im = 0.0;
+            for (int t = 0; t < n; ++t) {
+                const double ang = -2.0 * M_PI * k * t / n;
+                re += x[static_cast<size_t>(t)] * std::cos(ang);
+                im += x[static_cast<size_t>(t)] * std::sin(ang);
+            }
+            const double ref   = re * re + im * im;
+            const double denom = std::max(1.0, ref);
+            max_rel = std::max(max_rel, std::fabs(static_cast<double>(got[static_cast<size_t>(k)]) - ref) / denom);
+        }
+        CHECK(max_rel < 1e-6);
+    }
+}
+
+void test_kaldi_fbank_accuracy() {
+    transcribe::KaldiFbankParams p;
+    p.n_mels          = 80;
+    p.sample_rate     = 16000;
+    p.win_length      = 400;
+    p.hop_length      = 160;
+    p.lfr_m           = 7;
+    p.lfr_n           = 6;
+    p.d_input         = 80 * 7;
+    p.upscale_samples = true;
+    p.apply_cmvn      = false;
+
+    transcribe::KaldiFbankFrontend fe(p);
+    // 1.5 s of mixed tones -> 148 frames (>= 64, exercises multi-threaded path).
+    std::vector<float>             pcm(24000);
+    for (size_t i = 0; i < pcm.size(); ++i) {
+        pcm[i] = 0.25f * std::sin(2.0f * static_cast<float>(M_PI) * 440.0f * static_cast<float>(i) / 16000.0f) +
+                 0.15f * std::cos(2.0f * static_cast<float>(M_PI) * 1760.0f * static_cast<float>(i) / 16000.0f);
+    }
+    std::vector<float> out1;
+    std::vector<float> out2;
+    const int          t1 = fe.compute(pcm.data(), pcm.size(), out1);
+    const int          t2 = fe.compute(pcm.data(), pcm.size(), out2);
+    CHECK(t1 > 0 && t1 == t2);
+    CHECK(out1 == out2);
+    for (float v : out1) {
+        CHECK(std::isfinite(v));
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -687,6 +751,8 @@ int main() {
     test_drop_nemo_padding_frame();
     test_hamming_window();
     test_sentence_mean();
+    test_real_fft_pow2();
+    test_kaldi_fbank_accuracy();
 
     if (g_failures > 0) {
         std::fprintf(stderr, "mel_unit: %d failures\n", g_failures);

@@ -17,6 +17,7 @@
 
 #pragma once
 
+#include "transcribe-fft-pow2.h"
 #include "transcribe.h"
 
 #include <cstddef>
@@ -320,6 +321,8 @@ class MelFrontend {
     // vDSP, which carry their own twiddle factors). Empty when unused.
     std::vector<float> cos_lut_;
     std::vector<float> sin_lut_;
+    std::vector<float> window_f32_;  // [n_fft], cached fp32 downcast of window_
+    RealFftPow2        fft_pow2_;    // precomputed real FFT when n_fft is pow2
 };
 
 }  // namespace transcribe

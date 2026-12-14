@@ -31,6 +31,8 @@
 
 #pragma once
 
+#include "transcribe-fft-pow2.h"
+
 #include <cstddef>
 #include <vector>
 
@@ -78,6 +80,7 @@ class KaldiFbankFrontend {
     // Nonzero support [fb_begin_[m], fb_end_[m]) of each mel band.
     std::vector<int> fb_begin_;
     std::vector<int> fb_end_;
+    RealFftPow2      fft_pow2_;
 };
 
 }  // namespace transcribe

@@ -5,6 +5,8 @@
 
 #include "transcribe-kaldi-fbank.h"
 
+#include "transcribe-batch-util.h"
+#include "transcribe-env.h"
 #include "transcribe-spectrum-simd.h"
 
 #include <algorithm>
@@ -102,53 +104,12 @@ std::vector<float> build_hamming_window(int N) {
     return w;
 }
 
-// Bit-reversed radix-2 FFT in-place. `data` is interleaved
-// [re_0, im_0, re_1, im_1, ...] of length 2n. n must be a power of 2.
-void fft_radix2(double * data, int n) {
-    int j = 0;
-    for (int i = 1; i < n; ++i) {
-        int bit = n >> 1;
-        for (; j & bit; bit >>= 1) {
-            j ^= bit;
-        }
-        j ^= bit;
-        if (i < j) {
-            std::swap(data[2 * i], data[2 * j]);
-            std::swap(data[2 * i + 1], data[2 * j + 1]);
-        }
-    }
-    for (int len = 2; len <= n; len <<= 1) {
-        const double ang     = -2.0 * M_PI / static_cast<double>(len);
-        const double wlen_re = std::cos(ang);
-        const double wlen_im = std::sin(ang);
-        for (int i = 0; i < n; i += len) {
-            double w_re = 1.0;
-            double w_im = 0.0;
-            for (int k = 0; k < len / 2; ++k) {
-                const int    a      = 2 * (i + k);
-                const int    b      = 2 * (i + k + len / 2);
-                const double u_re   = data[a];
-                const double u_im   = data[a + 1];
-                const double v_re   = data[b] * w_re - data[b + 1] * w_im;
-                const double v_im   = data[b] * w_im + data[b + 1] * w_re;
-                data[a]             = u_re + v_re;
-                data[a + 1]         = u_im + v_im;
-                data[b]             = u_re - v_re;
-                data[b + 1]         = u_im - v_im;
-                const double tmp_re = w_re * wlen_re - w_im * wlen_im;
-                const double tmp_im = w_re * wlen_im + w_im * wlen_re;
-                w_re                = tmp_re;
-                w_im                = tmp_im;
-            }
-        }
-    }
-}
-
 }  // namespace
 
 KaldiFbankFrontend::KaldiFbankFrontend(KaldiFbankParams params) :
     params_(std::move(params)),
-    padded_n_fft_(next_pow2(params_.win_length)) {
+    padded_n_fft_(next_pow2(params_.win_length)),
+    fft_pow2_(padded_n_fft_) {
     mel_fb_ = build_htk_mel_filterbank(params_.sample_rate, padded_n_fft_, params_.n_mels, kMelLowFreq, kMelHighFreq);
     window_ = build_hamming_window(params_.win_length);
 
@@ -193,85 +154,68 @@ int KaldiFbankFrontend::compute(const float * pcm, size_t n_samples, std::vector
         return 0;
     }
 
-    const int   n_freq  = padded_n_fft_ / 2 + 1;
-    const float upscale = params_.upscale_samples ? 32768.0f : 1.0f;
-
-    // Per-frame buffers reused across the loop.
-    std::vector<double> frame(static_cast<size_t>(padded_n_fft_) * 2, 0.0);
-    std::vector<float>  frame_f(static_cast<size_t>(win_length), 0.0f);
-    std::vector<float>  power(static_cast<size_t>(n_freq), 0.0f);
+    const int   n_freq       = padded_n_fft_ / 2 + 1;
+    const float upscale      = params_.upscale_samples ? 32768.0f : 1.0f;
+    const bool  disable_simd = env::flag("TRANSCRIBE_DISABLE_MEL_SIMD");
 
     // Mel features [T_frames, n_mels] row-major.
     std::vector<float> mel(static_cast<size_t>(T_frames) * n_mels, 0.0f);
 
-    for (int t = 0; t < T_frames; ++t) {
-        // Step 1: read frame, upscale.
-        const size_t base = static_cast<size_t>(t) * hop_length;
-        for (int i = 0; i < win_length; ++i) {
-            frame_f[static_cast<size_t>(i)] = pcm[base + i] * upscale;
-        }
+    const int n_threads = (T_frames >= 64) ? std::max(1, std::min(default_n_threads(), T_frames / 32)) : 1;
 
-        // Step 2: remove DC offset (mean subtraction).
-        double sum = 0.0;
-        for (int i = 0; i < win_length; ++i) {
-            sum += frame_f[static_cast<size_t>(i)];
-        }
-        const float mean = static_cast<float>(sum / win_length);
-        for (int i = 0; i < win_length; ++i) {
-            frame_f[static_cast<size_t>(i)] -= mean;
-        }
+    auto worker = [&](int tid) {
+        std::vector<double> fft_scratch(fft_pow2_.scratch_doubles());
+        std::vector<float>  frame_f(static_cast<size_t>(win_length), 0.0f);
+        std::vector<float>  power(static_cast<size_t>(n_freq), 0.0f);
 
-        // Step 3: kaldi preemphasis with special x[0] handling. The
-        // operation must not be done in-place forward (each x[i]
-        // depends on x[i-1] from BEFORE preemph) — kaldi works backward
-        // i = N-1 .. 1, then handles i=0.
-        for (int i = win_length - 1; i >= 1; --i) {
-            frame_f[static_cast<size_t>(i)] -= kPreemphasis * frame_f[static_cast<size_t>(i - 1)];
-        }
-        frame_f[0] *= (1.0f - kPreemphasis);
-
-        // Step 4: apply hamming window.
-        for (int i = 0; i < win_length; ++i) {
-            frame_f[static_cast<size_t>(i)] *= window_[static_cast<size_t>(i)];
-        }
-
-        // Step 5: pad to padded_n_fft and FFT.
-        for (int i = 0; i < padded_n_fft_; ++i) {
-            const float re   = i < win_length ? frame_f[static_cast<size_t>(i)] : 0.0f;
-            frame[2 * i]     = static_cast<double>(re);
-            frame[2 * i + 1] = 0.0;
-        }
-        fft_radix2(frame.data(), padded_n_fft_);
-
-        // Step 6: power spectrum.
-        compute_power_spectrum_f64_to_f32(frame.data(), power.data(), static_cast<size_t>(n_freq));
-
-        // Step 7-8: HTK mel filterbank + log with energy_floor. funasr
-        // passes energy_floor=0.0; with that, kaldi falls back to its
-        // hard-coded mel-energy floor of `FLT_EPSILON` (≈ 1.19e-7), NOT
-        // the underflow-floor `FLT_MIN`. log of that floor is ~ -15.94.
-        //
-        // Each band sums only its nonzero span. The skipped terms are
-        // 0 * power with power >= 0, added to a sum that starts at +0, which
-        // never changes it: bit-identical to the dense sum. Non-finite power
-        // (NaN/inf in the input) would make 0 * power a NaN, so such a frame
-        // keeps the dense sum.
-        bool power_finite = true;
-        for (int b = 0; b < n_freq; ++b) {
-            power_finite = power_finite && std::isfinite(power[static_cast<size_t>(b)]);
-        }
-        float * mel_row = mel.data() + static_cast<size_t>(t) * n_mels;
-        for (int m = 0; m < n_mels; ++m) {
-            const float * fb_row = mel_fb_.data() + static_cast<size_t>(m) * n_freq;
-            float         acc    = 0.0f;
-            const int     b_end  = power_finite ? fb_end_[static_cast<size_t>(m)] : n_freq;
-            for (int b = power_finite ? fb_begin_[static_cast<size_t>(m)] : 0; b < b_end; ++b) {
-                acc += fb_row[b] * power[static_cast<size_t>(b)];
+        for (int t = tid; t < T_frames; t += n_threads) {
+            // Step 1-2: read frame, upscale, and accumulate DC mean in one pass.
+            const size_t base = static_cast<size_t>(t) * hop_length;
+            double       sum  = 0.0;
+            for (int i = 0; i < win_length; ++i) {
+                const float v                   = pcm[base + i] * upscale;
+                frame_f[static_cast<size_t>(i)] = v;
+                sum += v;
             }
-            constexpr float kMelEpsilon     = 1.1920928955078125e-07f;
-            const float     floored         = std::max(acc, kMelEpsilon);
-            mel_row[static_cast<size_t>(m)] = std::log(floored);
+            const float mean = static_cast<float>(sum / win_length);
+            for (int i = 0; i < win_length; ++i) {
+                frame_f[static_cast<size_t>(i)] -= mean;
+            }
+
+            // Step 3-4: backward kaldi preemphasis fused with Hamming window.
+            for (int i = win_length - 1; i >= 1; --i) {
+                frame_f[static_cast<size_t>(i)] =
+                    (frame_f[static_cast<size_t>(i)] - kPreemphasis * frame_f[static_cast<size_t>(i - 1)]) *
+                    window_[static_cast<size_t>(i)];
+            }
+            frame_f[0] = frame_f[0] * (1.0f - kPreemphasis) * window_[0];
+
+            // Step 5-6: precomputed half-size real FFT + power spectrum.
+            fft_pow2_.padded_f32_power_spectrum_f32(frame_f.data(), win_length, power.data(), fft_scratch.data());
+
+            // Step 7-8: HTK mel filterbank + log with energy_floor (FLT_EPSILON).
+            bool power_finite = true;
+            for (int b = 0; b < n_freq; ++b) {
+                power_finite = power_finite && std::isfinite(power[static_cast<size_t>(b)]);
+            }
+            float * mel_row = mel.data() + static_cast<size_t>(t) * n_mels;
+            for (int m = 0; m < n_mels; ++m) {
+                const float * fb_row = mel_fb_.data() + static_cast<size_t>(m) * n_freq;
+                const int     b_lo   = power_finite ? (fb_begin_[static_cast<size_t>(m)] / 4) * 4 : 0;
+                const int     b_hi   = power_finite ? fb_end_[static_cast<size_t>(m)] : n_freq;
+                const float   acc =
+                    static_cast<float>(compute_filterbank_dot(fb_row, power.data(), b_lo, b_hi, n_freq, disable_simd));
+                constexpr float kMelEpsilon     = 1.1920928955078125e-07f;
+                const float     floored         = std::max(acc, kMelEpsilon);
+                mel_row[static_cast<size_t>(m)] = std::log(floored);
+            }
         }
+    };
+
+    if (n_threads <= 1) {
+        worker(0);
+    } else {
+        run_on_threads(n_threads, worker);
     }
 
     // Step 9: LFR stacking. Mirrors funasr.frontends.wav_frontend.apply_lfr.

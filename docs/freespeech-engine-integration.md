@@ -74,6 +74,12 @@ was removed. Before Silero integration the fork's Earshot files were also called
 
 ## Baseline traps future agents must recheck
 
+- Since 2026-12-14 (`5515d09c`), the bundled Earshot VAD defaults to Earshot
+  2.0.0 (`Version::V2`, 0 Q15 LSB diff vs upstream Rust, ~1.45–1.74x faster
+  than 1.2.2 and 0.946 vs 0.923 F1) behind the unchanged `transcribe_vad_*`,
+  `transcribe_vad_gate_*`, and `transcribe_vad_score_frames` C ABI. Setting
+  `TRANSCRIBE_EARSHOT_VERSION=1` selects Earshot 1.2.2 for A/B comparison. No
+  FreeSpeech API change is needed.
 - Since fork `cd790da1` (2026-11-26) the engine's CPU thread pools start
   paused, and ggml's barrier yields only when the pool's threads outnumber
   the usable CPUs (patch `0104`). For FreeSpeech: on CUDA, a model's CPU fallback

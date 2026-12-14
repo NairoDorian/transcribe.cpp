@@ -77,12 +77,16 @@ working. Rust wrappers live in `bindings/rust/transcribe-cpp/src/`
 
 ### Audio front end (no model to load)
 
-- **Earshot VAD**: pykeio/earshot 1.2.2, ported with SIMD kernels (baseline,
-  AVX2, AVX-512 VNNI) and bundled weights. The scores are bit-identical across
-  thread counts and streaming vs batch, and between the baseline and AVX2 sets
-  (AVX-512 is designed to match but untested here).
-  `transcribe_vad_*` scores frame by frame, and `transcribe_vad_score_frames`
-  scores whole clips in batch.
+- **Earshot VAD**: pykeio/earshot 2.0.0 by default (19 KB fixed-point network,
+  0.946 F1 vs 0.923 F1 for 1.2.2; `TRANSCRIBE_EARSHOT_VERSION=1` selects the
+  bundled 1.2.2 network), ported with fused per-ISA SIMD kernels (baseline,
+  AVX2, AVX-512 VNNI) and a zero-OpenMP `std::barrier<>` batch engine. Scores
+  match upstream Rust bit-for-bit (0 Q15 LSB diff on v2) across thread counts,
+  streaming vs batch, and baseline vs AVX2 (AVX-512 is designed to match but
+  untested here). `transcribe_vad_*` scores frame by frame, and
+  `transcribe_vad_score_frames` scores whole clips in batch (up to ~53,000x
+  real-time on an i9-13900H). See
+  [records/2026-12-14-earshot2-and-perf.md](records/2026-12-14-earshot2-and-perf.md).
 - **Speech gate** `transcribe_vad_gate_*`: FreeSpeech's capture VAD, natively. It
   adds hysteresis, onset debounce, a pre-roll ring that never releases a frame
   twice, a hangover, a speech clock and a tail report.

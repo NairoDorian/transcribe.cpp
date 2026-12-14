@@ -21,6 +21,7 @@
 #include <cstring>
 #include <limits>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -658,10 +659,30 @@ AlignOutput align_row(const std::vector<CtcWord> & words,
     }
 
     // 1. log_softmax (f32) of the first n_frames CTC frames: per-row max and
-    //    log-sum, values computed on demand.
+    //    log-sum, values computed on demand. Parallelized over frames using up
+    //    to `params.n_threads` host threads (audio.cpp #1654); short ranges
+    //    stay on the caller thread to avoid thread-spawn overhead.
     std::vector<RowStats> stats(static_cast<size_t>(n_frames));
-    for (int t = 0; t < n_frames; ++t) {
-        stats[t] = log_softmax_stats(ctc_logits + static_cast<size_t>(t) * n_classes, n_classes);
+    auto                  compute_stats = [&](int first, int last) {
+        for (int t = first; t < last; ++t) {
+            stats[t] = log_softmax_stats(ctc_logits + static_cast<size_t>(t) * n_classes, n_classes);
+        }
+    };
+    const int n_workers = std::min(std::max(1, params.n_threads), n_frames / 32);
+    if (n_workers <= 1) {
+        compute_stats(0, n_frames);
+    } else {
+        const int                step = (n_frames + n_workers - 1) / n_workers;
+        std::vector<std::thread> pool;
+        pool.reserve(static_cast<size_t>(n_workers - 1));
+        for (int first = step; first < n_frames; first += step) {
+            const int last = std::min(n_frames, first + step);
+            pool.emplace_back([&compute_stats, first, last] { compute_stats(first, last); });
+        }
+        compute_stats(0, std::min(n_frames, step));
+        for (auto & th : pool) {
+            th.join();
+        }
     }
     auto logp = [&](int t, int c) -> float {
         return log_softmax_value(ctc_logits[static_cast<size_t>(t) * n_classes + c], stats[t]);

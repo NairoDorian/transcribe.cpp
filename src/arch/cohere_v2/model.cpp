@@ -1139,7 +1139,12 @@ struct PieceResult {
     bool                     truncated   = false;
 };
 
-void align_piece(CohereV2Model * m, const RunConfig & rc, const Encoded & e, bool dump, PieceResult & pr) {
+void align_piece(CohereV2Model *   m,
+                 const RunConfig & rc,
+                 const Encoded &   e,
+                 int               n_threads,
+                 bool              dump,
+                 PieceResult &     pr) {
     const HParams &      hp = m->hparams;
     std::vector<CtcWord> words;
     bool                 label_error = false;
@@ -1149,6 +1154,7 @@ void align_piece(CohereV2Model * m, const RunConfig & rc, const Encoded & e, boo
     ap.window_frames       = hp.ts_window_frames;
     ap.penalty             = hp.ts_penalty;
     ap.min_duration_frames = hp.ts_min_duration;
+    ap.n_threads           = n_threads;
     AlignOutput ao         = align_row(words, label_error, e.ctc.data(), e.T_full, hp.ctc_n_classes, hp.ctc_blank_id,
                                        e.wbh.data(), e.n_mel_valid, ap);
     pr.words               = std::move(ao.words);
@@ -1338,7 +1344,7 @@ transcribe_status transcribe_one(CohereV2Session * s,
             pr.truncated = outs[0].truncated;
         }
         if (st == TRANSCRIBE_OK && rc.want_words()) {
-            align_piece(m, rc, enc, !long_form && dump >= DumpLevel::Light, pr);
+            align_piece(m, rc, enc, s->n_threads, !long_form && dump >= DumpLevel::Light, pr);
         }
         dec_us += ggml_time_us() - t_dec0;
         if (long_form && dump != DumpLevel::None) {
@@ -1534,7 +1540,7 @@ transcribe_status run_batch(transcribe_session *          session,
             pr.text        = m->text.decode(outs[i].generated.data(), outs[i].generated.size());
             pr.truncated   = outs[i].truncated;
             if (st == TRANSCRIBE_OK && rc.want_words()) {
-                align_piece(m, rc, encs[b], false, pr);
+                align_piece(m, rc, encs[b], s->n_threads, false, pr);
             }
             std::vector<PieceResult> pieces{ std::move(pr) };
             log_alignment_errors(pieces);

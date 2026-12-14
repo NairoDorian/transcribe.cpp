@@ -47,6 +47,7 @@ struct AlignParams {
     int    window_frames       = 48;    // processor.word_boundary_window_frames
     double penalty             = 0.05;  // processor.word_boundary_penalty (Python float, f64)
     int    min_duration_frames = 6;     // processor.word_boundary_min_duration_frames
+    int    n_threads           = 1;     // host threads for CTC log_softmax normalization
 };
 
 // A timed word: [start_frame, end_frame) on the 10 ms spectrogram frames of

@@ -149,7 +149,14 @@ transcribe_status load_header(Loader &                             loader,
         if (const transcribe_status st = prepare_r2t2_metadata(loader.gguf()); st != TRANSCRIBE_OK) {
             return st;
         }
-        m->variant = k_r2t2_variant;
+        std::string r2t2_var;
+        if (read_optional_string_kv(loader.gguf(), "stt.variant", "qwen3_asr", k_r2t2_variant, r2t2_var) ==
+                TRANSCRIBE_OK &&
+            !r2t2_var.empty()) {
+            m->variant = r2t2_var;
+        } else {
+            m->variant = k_r2t2_variant;
+        }
     }
 
     if (const transcribe_status st = read_capability_kv(loader.gguf(), m->caps); st != TRANSCRIBE_OK) {
@@ -160,7 +167,7 @@ transcribe_status load_header(Loader &                             loader,
     // r2t2-stream.cpp gate themselves on the same package marker. Setting it
     // only here (rather than unconditionally for the family) is what keeps a
     // native Qwen3-ASR file from advertising a stream API it has no hooks for.
-    if (m->variant == k_r2t2_variant) {
+    if (is_r2t2_variant(m->variant)) {
         m->caps.supports_streaming = true;
     }
     if (const transcribe_status st = read_languages_kv(loader.gguf(), *m); st != TRANSCRIBE_OK) {

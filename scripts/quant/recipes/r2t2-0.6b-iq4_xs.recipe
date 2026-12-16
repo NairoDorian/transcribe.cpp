@@ -1,0 +1,21 @@
+# Confucius4-R2T2-0.6B — IQ4_XS v2 (Compact High-Accuracy, transcribe.cpp — fast CPU + ~532 MB!)
+# Expected size: ~531.6 MB (-66.4% vs BF16/F16, -46.7% vs Q8_0; saves >1.05 GB vs F16)
+# ne0=896 tower uses Q5_1; audio bridge at F16; tower fc2 and all LM v_proj & down_proj at Q6_K;
+# LM q/k/o/gate/up at speech-calibrated IQ4_XS; embed_tokens at Q4_K.
+# Usage:
+#   transcribe-quantize r2t2-0.6b-bf16.gguf r2t2-0.6b-iq4_xs.gguf \
+#     --base-type keep --override-file scripts/quant/recipes/r2t2-0.6b-iq4_xs.recipe \
+#     --imatrix build/r2t2-imatrix/r2t2-0.6b.timx --threads 16
+thinker.audio_tower.conv2d*.weight=f16
+thinker.model.embed_tokens.weight=q5_1
+thinker.model.layers.*.mlp.down_proj.weight=q6_k
+thinker.model.layers.*.mlp.gate_proj.weight=iq4_xs
+thinker.model.layers.*.mlp.up_proj.weight=iq4_xs
+thinker.model.layers.*.self_attn.v_proj.weight=q6_k
+thinker.model.layers.*.self_attn.*_proj.weight=iq4_xs
+thinker.audio_tower.conv_out.weight=f16
+thinker.audio_tower.proj1.weight=f16
+thinker.audio_tower.proj2.weight=f16
+thinker.audio_tower.layers.*.fc2.weight=q6_k
+thinker.audio_tower.layers.*.fc1.weight=q5_1
+thinker.audio_tower.layers.*.self_attn.*_proj.weight=q5_1

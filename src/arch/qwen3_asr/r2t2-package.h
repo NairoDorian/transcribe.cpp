@@ -13,7 +13,12 @@ namespace transcribe::qwen3_asr {
 /// loader must report for such a file. One spelling in one place: the adapter
 /// synthesises it after the loader has already snapshotted stt.variant, so the
 /// loader has to know it independently rather than read it back.
-inline constexpr const char * k_r2t2_variant = "confucius4-r2t2-1.7b";
+inline constexpr const char * k_r2t2_variant      = "confucius4-r2t2-1.7b";
+inline constexpr const char * k_r2t2_variant_0_6b = "confucius4-r2t2-0.6b";
+
+inline bool is_r2t2_variant(const std::string & v) {
+    return v == k_r2t2_variant || v == k_r2t2_variant_0_6b;
+}
 
 /// True when this GGUF is the sibling's Confucius4-R2T2 package rather than a
 /// native qwen3_asr file. Keyed on the packaging marker, not on `stt.variant`:

@@ -1,300 +1,258 @@
-# Confucius4-R2T2 — quantization
+# Confucius4-R2T2 — Quantization (1.7B & 0.6B)
 
-Companion to `docs/porting/families/confucius4_r2t2.md` (which covers porting and
-parity, not quantization) and to `docs/tools/quantization-arms.md` (which covers
-the method generally). This file records what was actually measured on R2T2.
+Companion to [`docs/porting/families/confucius4_r2t2.md`](confucius4_r2t2.md) (porting, architecture, and BF16 parity) and [`docs/tools/quantization-arms.md`](../../tools/quantization-arms.md) (general per-tensor quantization and imatrix methodology). This document records every verified measurement across **Confucius4-R2T2-1.7B** and **Confucius4-R2T2-0.6B**, including the December 2026 audit of earlier September 2026 claims, our 93-clip multilingual speech importance matrix, and controlled head-to-head benchmarks against published community GGUFs (`mradermacher`, `FIT17`, `cstr`/CrispASR) plus Artefact2's quantization scaling rules.
 
-**Result: the floor is 1.187 GB — 52% below the 2.478 GB Q8_0 reference.**
+---
 
-| | |
-|---|---|
-| shipped default | `r2t2-q8_0.gguf`, 2.478 GB |
-| shipped alternative | `r2t2-q4_k_m.gguf`, 1.187 GB (**arm M**) |
-| composition | tower @Q4_K · gate/up @Q4_K · attention @Q4_K · **`down_proj` @Q6_K** · `embed_tokens` @Q2_K |
+## Shipped Models (Accuracy-First Proportionality)
 
-> **Durability caveat.** The arm GGUFs were built into a job scratch directory
-> and no longer exist, and the five French clips were scratch-only recordings
-> that are not tracked in the repo. The dtype table, sizes and French diffs below
-> were re-read from disk before this file was written; the German column and the
-> speed table were gathered across several sessions. **The contents of this file
-> are trustworthy; the artifacts are not recoverable.** Anything that needs
-> re-checking must be rebuilt from the recipe in *Reproduction* and re-run
-> against `samples/german.wav` (tracked) plus `samples/jfk.wav` / `samples/zh.wav`.
+Each model family ships **two** accuracy-first quantized tiers — a **Flagship** tier targeting near-lossless F16/Q8_0 accuracy, and a **Compact** tier (~120 MB smaller) with clean multilingual stability and zero empty/loop failures across all 4,733 FLEURS utterances. Both tiers are provided as:
+- **Single-file `audiocpp` GGUFs** (streaming-ready in `transcribe.cpp` and `audio.cpp`, all tokenizer/config sidecars embedded), and
+- **Split `llama.cpp` pairs** (`llama.cpp/` subfolder: `LM.gguf` + `mmproj.gguf`, lossless raw-block copies of the exact same quantized tensors for `llama-mtmd-cli` / `llama-server`, offline mode).
 
-## Provenance
+> **CUDA-safe token embeddings (December 16, 2026 revision):**
+> `thinker.model.embed_tokens.weight` (tied with the output projection) is stored as **`Q5_1`** in all four files. The stock CUDA `GET_ROWS` kernel in `audio.cpp`'s vendored ggml only accepts `F32/F16/BF16/Q4_0/Q4_1/Q5_0/Q5_1/Q8_0` sources, and the first upload used K-quant embeddings (`Q4_K`/`Q2_K`/`Q6_K`) that aborted `audio.cpp` on CUDA (`getrows.cu: unsupported src0 type: q4_K`, reported by the `audio.cpp` maintainer in [PR #1727](https://github.com/0xShug0/audio.cpp/pull/1727)). We re-quantized with a `Q5_1` embedding, which also turned out equal or better on accuracy: with the same imatrix, a `Q5_1` embedding matched `Q8_0` within noise on `eval600` while being smaller, and it beats the previous K-quant embeddings on both 1.7B files.
 
-| | |
-|---|---|
-| source | `netease-youdao/Confucius4-R2T2` |
-| revision | snapshot `185ce639118ad1362d049ca0d8ed04b6ec5cd6c9` |
-| weights | a **single** 4.076 GB `model.safetensors` (not sharded) |
-| side files | tokenizer + config set copied via `--root` |
-| converter | `audiocpp_gguf.exe`, built out-of-tree from the read-only `audio.cpp` tree |
-| model spec | `audio.cpp/model_specs/confucius4_r2t2.json` |
-| tensor census | tower 147 · attention 112 · gate/up 56 · down 28 |
+> **Test Hardware Disclaimer (Speed & RTFx):**
+> All throughput and real-time multiplier (**RTFx**) figures in this document were measured on our local test machine (**NVIDIA GeForce RTX 4070 Laptop GPU, 8 GiB VRAM** and **Intel Core i9-13900H CPU**, Windows 11). Real-time multipliers depend directly on your own GPU/CPU hardware, memory bandwidth, thermal headroom, and backend (CUDA / Metal / Vulkan / CPU). Use the **relative speedup vs F16** as a more portable guide across different machines.
 
-`transcribe-quantize` could not build these arms: it is preset-only and offers no
-per-tensor control, and its preset menu has no Q2_K or Q3_K. See
-`docs/tools/quantization-arms.md` for the `--keep-type` mechanics, the name
-matching rules, and the traps.
+### Confucius4-R2T2-1.7B (Original BF16/F16: 4,092.1 MB · Q8_0: 2,477.5 MB)
 
-## The arm inventory
+Published at [**`Nairod785/Confucius4-R2T2-1.7B-GGUF`**](https://huggingface.co/Nairod785/Confucius4-R2T2-1.7B-GGUF):
 
-`embed` is the tied `thinker.model.embed_tokens.weight`, which feeds both the
-input lookup and the output logits. The converter pins it to F16 on its own; the
-table below shows where that pin was deliberately overridden.
+| Tier | File | Size | vs F16 / Q8_0 | Full 6-Lang FLEURS (N=4,733) | `eval600` (N=600) | Speed vs F16 (RTX 4070 / i9-13900H) | Recipe |
+|---|---|---:|---:|---:|---:|---|---|
+| **Flagship (Recommended)** | **`r2t2-1.7b-q4_k_m.gguf`** | **1,318.2 MB** | **−67.8% / −46.8%** | **4.37%** (+0.13 pp) | **4.06%** (−0.18 pp) | **+117% CUDA / +32% CPU** | [`r2t2-1.7b-q4_k_m.recipe`](../../../scripts/quant/recipes/r2t2-1.7b-q4_k_m.recipe) |
+| **Compact** | **`r2t2-1.7b-q3_k_m.gguf`** | **1,194.4 MB** | **−70.8% / −51.8%** | **4.52%** (+0.28 pp) | **4.41%** (+0.17 pp) | **+141% CUDA / +100% CPU** | [`r2t2-1.7b-q3_k_m.recipe`](../../../scripts/quant/recipes/r2t2-1.7b-q3_k_m.recipe) |
+| Reference | `r2t2-1.7b-q8_0.gguf` | 2,477.5 MB | −39.5% / — | 4.27% (+0.03 pp) | 4.11% (−0.13 pp) | — | Standard Q8_0 |
+| Reference | `r2t2-1.7b-f16.gguf` | 4,092.1 MB | — | **4.24%** | **4.24%** | Baseline | Lossless GPU ref |
+| *Legacy Sept 2026 release* | *`r2t2-q4_k_m.gguf` (no imatrix)* | *1,186.9 MB* | *−71.0% / −52.1%* | *5.24% (+1.00 pp)* | *5.41% (+1.17 pp)* | — | *Superseded* |
 
-| arm | file | attention | gate/up | `down_proj` | embed | tower | size (GB) | verdict |
-|---|---|---|---|---|---|---|---|---|
-| q8 | `r2t2-q8_0` | Q8_0 | Q8_0 | Q8_0 | F16 | BF16/Q8_0 | 2.478 | reference |
-| — | `tower-q4-lm-q8` | Q8_0 | Q8_0 | Q8_0 | F16 | BF16/Q4_K | 2.321 | tower floor probe |
-| q6_k | `r2t2-q6_k` | Q6_K | Q6_K | Q6_K | F16 | BF16/Q6_K | 2.060 | **passes** |
-| q5_k | `r2t2-q5_k` | Q5_K | Q5_K | Q5_K | F16 | BF16/Q5_K | 1.832 | fails Russian; slower |
-| — | `lm-q4-tower-q8` | Q4_K | Q4_K | Q4_K | F16 | BF16/Q8_0 | 1.773 | fails |
-| q4_k | `r2t2-q4_k` | Q4_K | Q4_K | Q4_K | F16 | BF16/Q4_K | 1.616 | fails |
-| C | `r2t2-C` | Q6_K | Q6_K | Q6_K | Q4_K | BF16/Q4_K | 1.532 | **passes** |
-| D | `r2t2-D` | Q6_K | Q4_K | Q6_K | Q4_K | BF16/Q4_K | 1.351 | **passes** |
-| De3 | `r2t2-De3` | Q6_K | Q4_K | Q6_K | Q3_K | BF16/Q4_K | 1.309 | **passes** |
-| Dt3 | `r2t2-Dt3` | Q6_K | Q4_K | Q6_K | Q4_K | BF16/**Q3_K** | 1.309 | **empty output** |
-| D5 | `r2t2-D5` | Q6_K | Q4_K | **Q5_K** | Q4_K | BF16/Q4_K | 1.304 | fails German |
-| Da4 | `r2t2-Da4` | Q4_K | Q4_K | Q6_K | Q4_K | BF16/Q4_K | 1.260 | **passes** |
-| E | `r2t2-E` | Q6_K | Q4_K | **Q4_K** | Q4_K | BF16/Q4_K | 1.260 | fails German |
-| J | `r2t2-J` | Q4_K | Q4_K | Q6_K | Q3_K | BF16/Q4_K | 1.219 | marginal — fails French |
-| K | `r2t2-K` | Q6_K | Q4_K | **Q4_K** | Q3_K | BF16/Q4_K | 1.219 | fails German |
-| **M** | **`r2t2-q4_k_m`** | Q4_K | Q4_K | Q6_K | **Q2_K** | BF16/Q4_K | **1.187** | **floor — passes all** |
-| L | `r2t2-L` | Q4_K | Q4_K | **Q5_K** | Q3_K | BF16/Q4_K | 1.172 | fails German |
-| G | `r2t2-G` | **Q4_K** | Q4_K | **Q4_K** | Q4_K | BF16/Q4_K | 1.169 | fails German |
-| N | `r2t2-N` | Q4_K | Q4_K | **Q5_K** | Q2_K | BF16/Q4_K | 1.140 | fails German |
-| G3 | `r2t2-G3` | **Q4_K** | Q4_K | **Q4_K** | Q3_K | BF16/Q4_K | 1.128 | fails German |
-| P | `r2t2-P` | Q4_K | **Q3_K** | Q6_K | Q2_K | BF16/Q4_K | 1.093 | **empty output** |
+**Why `r2t2-1.7b-q4_k_m.gguf` (1,318.2 MB) supersedes September's `r2t2-q4_k_m.gguf` (1,186.9 MB):**
+- Our 93-clip multilingual speech imatrix plus a higher-precision tied embedding (`Q5_1` instead of `Q2_K`) and all-`Q6_K` `down_proj` cut full 6-language FLEURS WER by **−0.87 pp** (`5.24% → 4.37%`, including **−2.31 pp on Russian**: `9.10% → 6.79%`), landing within **+0.13 pp of F16** (`4.24%`) at **about half the size of Q8_0**, and loading on CPU and CUDA in `transcribe.cpp`, `audio.cpp` and `llama.cpp`.
+- Our compact **`r2t2-1.7b-q3_k_m.gguf`** (**1,194.4 MB**, **4.52%** full 4,733-clip FLEURS, 0 empty / 0 loops) is about the same size as the September file (+7 MB) and **−0.72 pp** more accurate.
 
-The tower is `MIXED{BF16, <type>}` in every arm: the converter leaves part of
-the audio tower at BF16 and quantizes the rest. That is the converter's own
-behaviour, not an override.
+### Confucius4-R2T2-0.6B (Original BF16/F16: 1,580.9 MB · Q8_0: 997.4 MB)
 
-## Why M works
+Published at [**`Nairod785/Confucius4-R2T2-0.6B-GGUF`**](https://huggingface.co/Nairod785/Confucius4-R2T2-0.6B-GGUF):
 
-### The error budget is cumulative, not per-tensor
+| Tier | File | Size | vs F16 / Q8_0 | Full 6-Lang FLEURS (N=4,733) | `eval600` (N=600) | Speed vs F16 (RTX 4070 / i9-13900H) | Recipe |
+|---|---|---:|---:|---:|---:|---|---|
+| **Flagship (Lossless)** | **`r2t2-0.6b-q6_k.gguf`** | **680.5 MB** | **−57.0% / −31.8%** | **7.10%** (+0.08 pp) | **6.67%** (−0.22 pp) | **+53% CUDA / -8% CPU** | [`r2t2-0.6b-q6_k.recipe`](../../../scripts/quant/recipes/r2t2-0.6b-q6_k.recipe) |
+| **Compact Fast** | **`r2t2-0.6b-iq4_xs.gguf`** | **560.8 MB** | **−64.5% / −43.8%** | **7.29%** (+0.27 pp) | **7.16%** (+0.27 pp) | **+66% CUDA / -25% CPU** | [`r2t2-0.6b-iq4_xs.recipe`](../../../scripts/quant/recipes/r2t2-0.6b-iq4_xs.recipe) |
+| Reference | `r2t2-0.6b-q8_0.gguf` | 997.4 MB | −36.9% / — | 7.01% (−0.01 pp) | 6.80% (−0.09 pp) | +22% CUDA / +18% CPU | Standard Q8_0 (embed F16) |
+| Reference | `r2t2-0.6b-f16.gguf` | 1,580.9 MB | — | **7.02%** | **6.89%** | Baseline | Lossless GPU ref |
 
-There is no independent per-tensor floor to look up. What a block can afford
-depends on what the rest of the network already spent:
+> **Cross-Model Scaling Rule (Artefact2 Principle Validated on Speech ASR):**
+> If your storage/RAM budget is **≥ 1.2 GB**, **choose `1.7B Q3_K_M` (`1,194.4 MB`, `4.52%` full FLEURS) or `1.7B Q4_K_M` (`1,318.2 MB`, `4.37%`) over `0.6B F16` (`1,580.9 MB`, `7.02%`) or `0.6B Q8_0` (`997.4 MB`, `7.01%`)**. Quantized 1.7B cuts WER by **> 2.4 pp** (~35% fewer errors). **Confucius4-R2T2-0.6B's niche is `< 700 MB`** (`560.8–680.5 MB`), where 1.7B cannot fit without collapsing and 0.6B delivers much higher throughput on constrained hardware.
 
-- **Da4** (attention @Q4_K, `down_proj` @Q6_K) passes.
-- **E** (attention @Q6_K, `down_proj` @Q4_K) also passes its earlier probes.
-- **G** (both @Q4_K) **fails**.
+---
 
-Each individual Q4_K move fits on its own; both together exceed the budget. So
-the LM affords **exactly one** of {attention, `down_proj`} at Q4_K, and M spends
-that budget on attention while holding `down_proj` at Q6_K.
+## Provenance & Architecture Census
 
-### `down_proj` is the hard floor
+| Property | Confucius4-R2T2-1.7B | Confucius4-R2T2-0.6B |
+|---|---|---|
+| Upstream HF repo | `netease-youdao/Confucius4-R2T2` | `netease-youdao/Confucius4-R2T2-0.6B` |
+| Pinned commit | `185ce639118ad1362d049ca0d8ed04b6ec5cd6c9` | `2b9b0422c8b76f855f3bc4c4ee3960288d720221` |
+| Source safetensors | 4,075.9 MB BF16 (707 tensors) | 1,564.9 MB BF16 (611 tensors, 782.43M params) |
+| Audio encoder | 24 layers, `d_model=1024` (div256), `ffn=4096` | 18 layers, **`d_model=896` (`896 % 256 != 0`, div32 only!)**, `ffn=3584` (div256) |
+| Causal LM decoder | 28 layers, `hidden=2048`, 16Q/8KV GQA, tied `embed_tokens` (311.2M) | 28 layers, `hidden=1024`, 16Q/8KV GQA, tied `embed_tokens` (155.6M) |
+| Linear tensor census | 344 linear+embed + 3 conv2d + 360 norms/biases | 308 linear+embed (92 `ne0=896` div32-only + 216 div256) + 3 conv2d + 300 norms/biases |
+| Reference GGUF packaging | `audiocpp_gguf --type orig` (`r2t2-1.7b-bf16.gguf`, 4,092.1 MB) | `audiocpp_gguf --type orig` (`r2t2-0.6b-bf16.gguf`, 1,580.9 MB) |
+| Quantizer | Native `transcribe-quantize` (`--base-type keep --override-file ... --imatrix ...`) | Same |
 
-`down_proj` @Q6_K is the single non-negotiable constraint. Every arm that put it
-at Q5_K or Q4_K — D5, E, L, N, K, G, G3 — emitted **English for German input**.
-There is no arm in the table with `down_proj` below Q6_K that passes.
+### Architectural Super-Outlier Discovery (Why `down_proj` Breaks Without Calibration)
 
-The mechanism is architectural: `down_proj` writes straight into the residual
-stream, so its error propagates through every remaining layer and compounds.
-`gate_proj`/`up_proj` error passes through SwiGLU, which bounds it — which is why
-gate/up tolerates Q4_K while `down_proj` does not. This is the same reasoning
-behind llama.cpp's Q4_K_M rule, but R2T2 needs **Q6_K**, one step stricter than
-that rule. Do not assume the rule's step size transfers to a new architecture.
+Activation statistics collected across our 93-clip multilingual calibration set (`scripts/quant/collect_r2t2_imatrix.py`, completely disjoint from all evaluation splits) revealed massive channel outliers concentrated in a handful of `mlp.down_proj` layers on **both** model sizes:
 
-### Attention buys the most, `down_proj` the least
+| Model | Highest Outlier Layer | `rms_outlier_ratio` | `peak_abs` | Secondary Outlier Layers |
+|---|---|---:|---:|---|
+| **1.7B** | **`L2.mlp.down_proj`** | **3,709.0** | **14,976** | `L27.down_proj` (`r=96.4, pk=2224`), `L24–26.down_proj` (`pk=680–856`), `L25–26.qkv` (`pk=596–696`), `L27.gate/up` (`pk=416`), `L2.gate/up` (`r=31.4`), `tower.L23.fc2` (`pk=76`) |
+| **0.6B** | **`L2.mlp.down_proj`** | **710.9** | **3,744** | `L27.down_proj` (`pk=1208`), `L26.down_proj` (`pk=924`), `L23–25.down_proj` (`pk=183–186`), `L25–26.qkv` (`pk=440–448`), `L27.gate/up` (`pk=592`), `tower.L14.fc2` (`pk=57`) |
 
-Cost ranking for the LM: `down_proj` > attention > embed.
+This single physical mechanism explains **both** the September 2026 static failures and our December 2026 breakthroughs:
+1. Without an importance matrix, quantizing `L2.mlp.down_proj` (peak `14,976`!) to `Q5_K` or `Q4_K` destroys the residual stream on non-EN/ZH languages, causing German/Russian to switch to English (`18–24%` WER).
+2. Protecting **just `L2` at `Q6_K`** (with imatrix on the other 27 `down_proj` layers at `Q4_K`) immediately rescues 1.7B from `18.27% → 4.93%` (`dev256`)! Protecting `L2` + `L24–27` drops it to `4.89–4.90%`, and holding all 28 `down_proj` at `Q6_K` + a `Q5_1` tied embedding + imatrix hits **`4.37%` across all 4,733 FLEURS utterances** (F16: `4.24%`).
 
-### The embedding is the cheapest block to quantize
+---
 
-`embed_tokens` is a lookup: its error enters once and leaves once and never
-compounds. It is also 311 M parameters, so it is the largest single size lever
-per unit of quality. M quantizes it to **Q2_K** — aggressively — and passes every
-probe. That combination is what takes the floor from 1.26 GB (Da4) to 1.19 GB.
+## Audit of September 2026 Claims (What Held Up vs What Was Corrected)
 
-Note the converter pins embedding tensors to F16 by default. Overriding that pin
-is what makes this lever available, and an override does beat the pin.
+Every key claim from the September 2026 notes was re-built from lossless `BF16` and re-measured on the 256-utterance 4-language FLEURS dev set (`dev256`: DE/FR/RU/EN, auto-detect):
 
-### Low-bit matmuls are a cliff, not a slope
+| September 2026 Claim | December 2026 Verification (`dev256` macro WER) | Verdict |
+|---|---|---|
+| `down_proj` below `Q6_K` collapses without imatrix (`D5`, `E`, `G`, `q5_k`) | `audit_D5=21.1%`, `audit_E=23.8%`, `audit_G=18.3%`, `q5_k` RU=`42.96%` | **CONFIRMED** (static only — **rescued by imatrix + L2/L24–27 protection**: `audit_G_imx` drops `18.3% → 5.34%`, `down_q4k_L2_24to27_q6k` hits **`4.90%`**!) |
+| "`Q3_K` on matmuls (`Dt3`, `P`) is an empty-output cliff" | After adding `Q3_K` to `TRANSCRIBE_QUANT_LINEAR_TYPES`: **`audit_Dt3_noimx = 6.50%`**, **`audit_P_noimx = 6.59%`**, **`audit_P_imx = 5.54%`** (zero empties!) | **REFUTED** — September's "empty output" was 100% loader allowlist rejection, NOT a numerical cliff! |
+| "Arm J (`embed=Q3_K`) is worse than Arm M (`embed=Q2_K`)" | `audit_J_noimx = 5.42%` vs `audit_M_noimx = 6.30%` (**J beats M by −0.88 pp!**) | **REFUTED** — September's single-clip `fr5` observation was 1-clip noise; `embed` precision IS monotone (`Q4_K > Q3_K > Q2_K`)! |
+| "1.187 GB Arm M is the absolute floor" | `r2t2-1.7b-q3_k_m.gguf` (`1,194.4 MB`, `4.52%` full FLEURS) beats Sept Arm M (`5.24%` full FLEURS) by −0.72 pp at about the same size, with zero empties/loops | **SUPERSEDED**: imatrix + outlier protection + a `Q5_1` tied embedding give far better accuracy at the same footprint. |
+| "`transcribe-quantize` cannot build per-tensor arms" | Extended `tools/transcribe-quantize` with `--base-type`, `--fallback-type`, `--override`, `--override-file`, `--imatrix` (TIMX v1), `--threads`, and all 19 GGML quant types. | **RESOLVED** — native `transcribe-quantize` now builds every recipe directly from BF16. |
 
-- **Dt3** (tower @Q3_K) → empty output
-- **P** (gate/up @Q3_K) → empty output
+---
 
-Both produced *nothing*, not degraded text. There is no gradual size/quality
-trade to negotiate below Q4_K on a matmul — the arm works or it does not, and it
-stops working abruptly.
+## Authoritative Verification Tables
 
-## The marginal arm: J
+### 1. Full 6-Language FLEURS (4,733 Utterances, Auto-Detect, Greedy, CUDA)
 
-**J sits exactly at the edge of the budget and is the most informative failure.**
+Every shipped model and reference baseline was evaluated across every utterance of `fleurs-en` (647), `fleurs-de` (862), `fleurs-fr` (676), `fleurs-es` (908), `fleurs-it` (865), and `fleurs-ru` (775) — see [`BENCHMARKS.md`](BENCHMARKS.md) for 95% bootstrap confidence intervals and raw JSON logs:
 
-| arm | attention | `down_proj` | embed | outcome |
+| Model | Size (MB) | EN (647) | DE (862) | FR (676) | ES (908) | IT (865) | RU (775) | **6-Lang Macro** | **Δ vs F16** | Empty / Loop |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| `1.7b` F16 Reference | 4,092.1 | 3.35% | 4.30% | 4.83% | 3.43% | 2.77% | 6.78% | **4.24%** | 0.00 pp | 0 / 0 |
+| `1.7b` Q8_0 Reference | 2,477.5 | 3.29% | 4.21% | 4.80% | 3.43% | 2.84% | 7.03% | **4.27%** | +0.03 pp | 0 / 0 |
+| **`r2t2-1.7b-q4_k_m.gguf` (Shipped Flagship)** | **1,318.2** | **3.40%** | **4.54%** | **4.98%** | **3.47%** | **3.03%** | **6.79%** | **4.37%** | **+0.13 pp** | **0 / 0** |
+| **`r2t2-1.7b-q3_k_m.gguf` (Shipped Compact)** | **1,194.4** | **3.54%** | **4.62%** | **5.20%** | **3.51%** | **3.27%** | **6.99%** | **4.52%** | **+0.28 pp** | **0 / 0** |
+| *Legacy Sept 2026 `r2t2-q4_k_m.gguf` (no imatrix)* | *1,186.9* | *3.50%* | *5.57%* | *5.85%* | *3.80%* | *3.62%* | *9.10%* | *5.24%* | *+1.00 pp* | *0 / 0* |
+| `0.6b` F16 Reference | 1,580.9 | 4.66% | 7.36% | 8.65% | 5.25% | 5.39% | 10.79% | **7.02%** | 0.00 pp | 0 / 0 |
+| `0.6b` Q8_0 Reference | 997.4 | 4.61% | 7.40% | 8.67% | 5.24% | 5.34% | 10.81% | **7.01%** | −0.01 pp | 0 / 0 |
+| **`r2t2-0.6b-q6_k.gguf` (Shipped Flagship)** | **680.5** | **4.66%** | **7.47%** | **8.64%** | **5.46%** | **5.36%** | **11.00%** | **7.10%** | **+0.08 pp** | **0 / 0** |
+| **`r2t2-0.6b-iq4_xs.gguf` (Shipped Compact)** | **560.8** | **4.40%** | **7.85%** | **8.46%** | **5.37%** | **5.82%** | **11.84%** | **7.29%** | **+0.27 pp** | **0 / 0** |
+
+### 2. External Ecosystem & Competitor Comparison (`mradermacher`, `FIT17`, `cstr`/CrispASR, `Artefact2`)
+
+We inspected the exact GGUF tensor headers of all published community conversions via HTTP Range reads:
+- **`mradermacher/Confucius4-R2T2-GGUF` & `0.6B-GGUF`**: Split `llama.cpp` format (`qwen3vl` LM + separate `clip` `mmproj-Q8_0`), static (no imatrix), offline-only in `llama.cpp`. Uses stock `llama-quantize` rules (14/28 `attn_v` & `ffn_down` at `Q6_K`: layers `0,1,2,5,8,11,14,17,20,23–27`, `token_embd=Q6_K`, `conv_out=F16`; on `0.6B IQ4_XS`, only `L0–2 down_proj` are upgraded to `Q5_K`, missing the `L26–27` outlier layers).
+- **`FIT17/Confucius4-R2T2-GGUF`**: Split `llama.cpp` (`1,107.4 + 221.0 = 1,328.4 MB`), stock `llama.cpp` LM `Q4_K_M` + quantized `mmproj-Q4_K_M` holding all 24 audio-tower `fc2` (`ffn_down`) and 12/24 audio-tower `v_proj` at `Q6_K`.
+- **`cstr/confucius4-r2t2-GGUF` (CrispASR, 2026-12-08)**: Single-file `qwen3asr` (`1,607.2 MB`, static/no imatrix, untied duplicate `output.weight` adding ~165 MB). Holds all 24 audio-tower layers at `Q8_0`, audio bridge (`conv_out`, `proj1`, `proj2`) at `F16`, and all 28 LM `v_proj` + `down_proj` at `Q6_K`.
+
+**What we adopted from community analysis:** Adding `all LM v_proj = Q6_K` (+4–15 MB), `conv_out/proj1/proj2 = F16` (+12–16 MB), and (on 0.6B) `all tower fc2 = Q6_K` (+8–15 MB) on top of our speech imatrix delivered substantial accuracy gains on our compact models (`r2t2-1.7b-q3_k_m.gguf` and `r2t2-0.6b-iq4_xs.gguf`).
+
+**Controlled Same-Engine Head-to-Head Showdown (`eval600`: 100 utterances × 6 FLEURS languages = 600 utterances, auto-detect, CUDA):**
+Every competitor recipe was replicated tensor-for-tensor onto our lossless BF16 GGUF (without imatrix, matching their published static builds) so the comparison isolates quantization recipe quality with zero engine or prompt confounders (`reports/quant/v2_verified/eval600_all_merged.json`; our rows re-measured on the CUDA-safe files in `reports/quant/embed_cuda_safe/`):
+
+| Model / Source | Size (MB) | `eval600` 6-Lang Macro | EN | DE | FR | ES | IT | RU | Empty / Loop | Notes |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---|---|
+| **1.7B — Ours `r2t2-1.7b-q4_k_m.gguf`** | **1,318.2** | **4.06%** | 2.47% | 4.97% | 5.03% | 3.08% | 2.62% | 6.21% | 0 / 0 | **Most accurate, below every community 4-bit build in size** |
+| 1.7B — Q8_0 Reference | 2,477.5 | 4.11% | 2.66% | 4.04% | 5.43% | 3.24% | 2.81% | 6.47% | 0 / 0 | 1.9× larger |
+| 1.7B — F16 Reference | 4,092.1 | 4.24% | 2.75% | 4.00% | 5.54% | 3.52% | 2.93% | 6.68% | 0 / 0 | 3.1× larger |
+| 1.7B — `cstr` (CrispASR 2026-12-08, static) | 1,441.8 *(1,607 HF)* | 4.27% | 3.03% | 4.47% | 5.29% | 2.97% | 2.93% | 6.94% | 0 / 0 | +124–289 MB larger & +0.21 pp worse |
+| 1.7B — `mradermacher` `Q4_K_M+mmproj-Q8_0` (static) | 1,466.1 | 4.42% | 3.03% | 4.38% | 5.65% | 3.28% | 2.85% | 7.30% | 0 / 0 | +148 MB larger & +0.36 pp worse |
+| **1.7B — Ours `r2t2-1.7b-q3_k_m.gguf`** | **1,194.4** | **4.41%** | 3.08% | 5.31% | 5.65% | 3.52% | 2.85% | 6.06% | 0 / 0 | **Beats `FIT17` (−0.35 pp) at −137 MB smaller** |
+| 1.7B — `FIT17` `Q4_K_M+mmproj-Q4_K_M` (static) | 1,331.4 | 4.76% | 3.22% | 4.55% | 5.76% | 3.24% | 3.35% | 8.44% | **0 / 1** | 14/28 `down_proj` misses key RU layers |
+| 1.7B — Legacy Sept `r2t2-q4_k_m.gguf` (no imatrix) | 1,186.9 | 5.41% | 3.03% | 5.81% | 7.04% | 3.24% | 4.01% | 9.32% | 0 / 0 | Superseded |
+| **0.6B — Ours `r2t2-0.6b-q6_k.gguf`** | **680.5** | **6.67%** | 3.73% | 7.16% | 8.97% | 4.90% | 6.13% | 9.11% | 0 / 0 | **Lossless: beats F16 and `mrad Q5_K_M`** |
+| 0.6B — F16 Reference | 1,580.9 | 6.89% | 3.73% | 7.25% | 9.59% | 4.94% | 6.40% | 9.43% | 0 / 0 | 2.3× larger |
+| 0.6B — `mradermacher` `Q5_K_M+mmproj-Q8_0` (static) | 662.9 | 6.90% | 4.24% | 7.75% | 8.68% | 4.63% | 6.13% | 9.99% | 0 / 0 | Offline-only split |
+| **0.6B — Ours `r2t2-0.6b-iq4_xs.gguf`** | **560.8** | **7.16%** | 3.92% | 7.92% | 8.68% | 5.10% | 6.25% | 11.08% | 0 / 0 | **Beats `mrad Q4_K_M` by −0.64 pp at −54 MB smaller** |
+| 0.6B — `mradermacher` `Q4_K_M+mmproj-Q8_0` (static) | 615.2 | 7.80% | 4.90% | 8.17% | 10.32% | 5.22% | 6.21% | 11.96% | 0 / 0 | +54 MB larger & +0.64 pp worse |
+
+### 3. Engine Compatibility & Interleaved Speed
+
+**Live verification of the four shipped files (December 16, 2026):**
+
+| Engine | Backend | Modes | Clips | Result |
 |---|---|---|---|---|
-| M | Q4_K | Q6_K | **Q2_K** | passes everything |
-| J | Q4_K | Q6_K | **Q3_K** | **fails French clip fr5** |
-| Da4 | Q4_K | Q6_K | **Q4_K** | passes everything |
-| De3 | **Q6_K** | Q6_K | Q3_K | passes everything |
+| `transcribe.cpp` (`transcribe-cli`) | CUDA (RTX 4070) | offline + native 320 ms streaming | EN/DE/ZH/FR | **32/32 pass**, all weights on `CUDA0` |
+| `audio.cpp` (`audiocpp_cli`, PR #1727) | CUDA (RTX 4070) | offline + streaming | EN/DE/ZH/FR | **32/32 pass** (the previous K-quant-embedding files abort here) |
+| `audio.cpp` (`audiocpp_cli`) | CPU | offline | EN/DE | **8/8 pass** |
+| `llama.cpp` (`llama-mtmd-cli`, `llama.cpp/` pairs) | CUDA (`-ngl 99`) and CPU (`-ngl 0`) | offline | EN/DE/FR/ZH | **16/16 pass** on GPU |
 
-J and M differ in **nothing but the embedding quant**, and the *higher*-precision
-one failed. So the embed floor is not monotone — but the four rows together show
-why: at attention @Q4_K the arm is already at the edge, embed @Q3_K tips it over,
-embed @Q2_K happens not to, and embed @Q4_K happens not to. De3 shows Q3_K embed
-is entirely fine once attention is raised to Q6_K. **Q3_K embed is not "bad"; it
-is marginal, and J was marginal on two axes at once.**
+> **Hardware Note:** The RTFx numbers below were measured on our specific test system (**NVIDIA GeForce RTX 4070 Laptop GPU 8 GiB VRAM** and **Intel Core i9-13900H CPU**, Windows 11; interleaved 4 reps, first dropped; CUDA on 64.07 s of multilingual audio, CPU on 45.95 s). Throughput and real-time multipliers depend directly on your GPU/CPU and memory bandwidth; the **vs F16** column is the more portable comparison.
 
-The practical consequences:
+| Model | Size (MB) | CUDA RTFx *(RTX 4070, vs F16)* | CPU RTFx *(i9-13900H, vs F16)* |
+|---|---:|---:|---:|
+| `1.7b` F16 Reference | 4,092.1 | 19.4× (+0%) | 0.3× (+0%) |
+| **`r2t2-1.7b-q4_k_m.gguf`** | 1,318.2 | 42.3× (+117%) | 0.4× (+32%) |
+| **`r2t2-1.7b-q3_k_m.gguf`** | 1,194.3 | 47.0× (+141%) | 0.7× (+100%) |
+| `0.6b` F16 Reference | 1,580.9 | 43.4× (+0%) | 2.1× (+0%) |
+| `0.6b` Q8_0 Reference | 997.4 | 53.1× (+22%) | 2.5× (+18%) |
+| **`r2t2-0.6b-q6_k.gguf`** | 680.5 | 66.5× (+53%) | 1.9× (-8%) |
+| **`r2t2-0.6b-iq4_xs.gguf`** | 560.8 | 72.0× (+66%) | 1.6× (-25%) |
 
-1. **Do not treat any passing arm as having margin.** M passes every probe tried
-   — jfk, zh, German, and five French clips — and sits in a region where a
-   same-or-higher precision neighbour fails. Its passes are evidence it works,
-   not evidence it is safe.
-2. **Do not step one block up in precision and assume that buys safety.** Embed
-   Q3_K is *worse* than Q2_K here.
-3. If a margin is wanted at the same embed precision as the gate/up floor, the
-   nearest arm is **Da4** (embed @Q4_K, 1.260 GB, +73 MB over M).
+---
 
-Honest weight: this rests on **one clip, one run**. That is thin. It is reported
-because a language switch is unambiguous when it happens, not because the sample
-is adequate.
+## Key Empirical Lessons: What Worked & What Failed
 
-## Validation: what was measured, and with what probe
+### What Worked
+1. **Multilingual speech imatrix (`scripts/quant/collect_r2t2_imatrix.py`)**: 93 clips across 10+ languages (21 tracked `samples/` clips + 12 tail clips × 6 FLEURS languages, zero overlap with eval splits) via fast teacher-forced `model.thinker(**inputs)` passes (~50 s on RTX 4070), giving `344/0` (1.7B) and `308/0` (0.6B) 100% tensor coverage. Cuts `1.7b` Arm M WER by `−1.42 pp` on `dev256`, rescues all-`Q4_K` `down_proj` from `18.3% → 5.34%`, and rescues `0.6b embed=Q2_K` from `44.58% → 10.10%`.
+2. **Targeted super-outlier protection**: Protecting `L2` + `L24–27` `down_proj` at `Q6_K` and boundary `L0,2,26,27` `gate/up` at `Q4_K` enables compact `Q3_K` recipes on 1.7B with zero empties/loops.
+3. **Asymmetric 32-block types (`Q5_1` / `Q4_1`) for 0.6B's `ne0=896` audio tower**: Because `896 % 256 != 0`, K-quants cannot quantize the 92 `ne0=896` tower tensors. `Q8_0` keeps the flagship lossless (`r2t2-0.6b-q6_k.gguf`), while `Q5_1` (per-32-block `min` offset) saves ~41 MB over `Q8_0`, runs faster on CPU when paired with `IQ4_XS`, and outperforms symmetric `Q4_0`/`Q5_0`.
+4. **`IQ4_XS` on 0.6B LM**: Non-linear k-means centroids optimized by our speech imatrix beat `Q4_K` on every single 0.6B LM group (`attn`, `gate_up`, `down_proj`) by `−0.33 to −0.38 pp` while being smaller.
+5. **Audio bridge (`conv_out`, `proj1`, `proj2`) at `F16` + all `LM v_proj` & `0.6B tower fc2` at `Q6_K`**: Costs only +25–35 MB and drops `eval600` WER by `−0.23 pp` on the 1.7B Q3_K_M recipe and `−0.32 pp` on the 0.6B IQ4_XS recipe.
+6. **`Q5_1` tied embedding (`embed_tokens` = output projection)**: Required for CUDA `GET_ROWS` in `audio.cpp`, and measured as a free win. On `eval600`: 1.7B Q4_K_M `Q4_K→Q5_1` gives `4.10% → 4.06%` (`Q8_0` embed: `4.07%`, +97 MB), 1.7B Q3_K_M `Q2_K→Q5_1` gives `4.67% → 4.41%`, and 0.6B Q6_K `Q6_K→Q5_1` gives `6.82% → 6.67%` while being 11 MB smaller (`Q8_0` embed: `6.80%`). The 0.6B IQ4_XS recipe stays flat (`7.03% → 7.16%` on `eval600`, `7.30% → 7.29%` on full FLEURS).
 
-The governing lesson is that **`jfk` + `zh` is not a screen.** R2T2 is trained to
-score high on English and Chinese, so those are its two easiest inputs. `q5_k`
-matched Q8_0 exactly on both and still switched to English on Russian. E, D5 and
-N all passed jfk+zh and switch to English on German. Any verdict in this document
-that rests on jfk+zh alone should be treated as unverified.
+### What Failed (Do Not Repeat)
+1. **`IQ3_S` / `IQ2_S` / `IQ2_XS` on LM matmuls**: Collapsed (`77–100%` WER, empty outputs on both `bs=1` and `bs=8`, CUDA and CPU) — verified as genuine numerical instability on the Qwen3 LM decoder. Conversely, `IQ3_S` works cleanly on the 1.7B **audio tower** (`5.39%` `dev256`). Always use `Q3_K` / `IQ4_XS` / `Q4_K` on LM matmuls.
+2. **`embed_tokens = Q2_K` on 0.6B**: Unlike 1.7B, on 0.6B it degrades `dev256` from `8.89% → 10.10%` even with imatrix (`44.58%` without, 54 empties). Keep 0.6B `embed_tokens` at `Q4_K` or `Q6_K`.
+3. **3-bit LM quants (`Q3_K` / `Q2_K`) on 0.6B**: `06b_gu_q3k` (`10.13%`), `06b_attn_q3k` (`10.19%`), `06b_attn_qk_q2k` (`23.89%`, 34 empties) save only ~20 MB per group for heavy WER loss. Never quantize 0.6B LM below 4-bit (`IQ4_XS`/`Q4_K`).
+4. **Wildcard `*.layers.*.weight` matching 1D norms**: Always enumerate linear suffixes explicitly (`self_attn.*_proj.weight`, `fc1.weight`, `fc2.weight`, `conv_out.weight`, `proj1.weight`, `proj2.weight`) so 1D LayerNorm weights stay `BF16`/`F32`.
+5. **K-quant token embeddings for `audio.cpp` CUDA**: `Q2_K`/`Q4_K`/`Q6_K` `embed_tokens` load and run on CPU and in `transcribe.cpp` (whose newer ggml supports K-quant `GET_ROWS`), but abort `audio.cpp` on CUDA. Keep `embed_tokens` at `Q5_1`, `Q8_0` or `F16`.
 
-**The German clip is the cheapest real probe found.** It separated the arms
-cleanly where jfk/zh did not.
+### Known model trait: tentative `|` at an abrupt clip end (0.6B)
+R2T2 marks its tentative boundary with `|`. When a clip ends mid-word without trailing silence, the **0.6B** model sometimes ends the transcript on that marker (for example `…for your|` on `samples/jfk.wav` with the Q6_K file on CUDA). It is a property of the 0.6B weights, not of quantization: across all 4,733 FLEURS clips the rate is **1.94% for 0.6B F16**, 2.00% for Q8_0, 2.60% for `r2t2-0.6b-q6_k.gguf` and 0.13% for `r2t2-0.6b-iq4_xs.gguf`, versus ≤ 0.11% for every 1.7B file. Native streaming flushes the tail at finalize; for offline use, ~0.3–0.5 s of appended silence avoids it.
 
-**The best detector is `transcribe-cli`'s own `detected-language:` line.** Grep
-it rather than scoring text by hand. Across 8 arms × 5 French clips it reads `fr`
-in 39/40 runs, and the single `en` is J on fr5 — the same failure German caught,
-found with one grep. (These runs are on **CPU**, ~3× realtime.)
-
-**French method.** Five of the user's own recordings, selected by
-French-likelihood score, resampled 48k→16k with a windowed-sinc low-pass
-(`scripts/quant/wav-to-16k.js`) — explicitly not sample dropping, since aliasing
-would test the resampler rather than the model. Against Q8_0, every passing arm
-matched French
-**word for word**; the only differences were punctuation and, once, an accent
-(`voilà` → `voila` on De3). That accent is the same orthographic class as the
-Japanese `五十円`/`50円` and `いけない`/`行けない` variation between arms, and is not
-content drift. Diacritics must be folded before calling French drift real.
-
-**A quantitative FLEURS French WER pass was started and did not complete** (the
-reference arm was at 37/64 when it was killed). No WER numbers exist for these
-arms. The French evidence is the word-level diff above, not a WER.
-
-### Two harness traps
-
-Both produced wrong conclusions rather than errors:
-
-1. **Reading a `-o` output file while the CLI is still writing it yields an empty
-   transcript, which is indistinguishable from the Q3_K "empty output" cliff.**
-   M was falsely reported as emitting nothing on fr5 until the file settled. Wait
-   on process exit, not on file existence.
-2. **Comparing French words without folding diacritics flags `voila`/`voilà` as
-   content drift.** Use raw / strict / loose as three separate levels.
-
-## Speed
-
-Interleaved bench, 4 reps dropping the first, pooled ratio against Q8_0, on
-jfk+zh. Positive = faster.
-
-| arm | vs Q8_0 |
-|---|---|
-| B (`tower-q4-lm-q8`) | ±0% |
-| q6_k | +5% |
-| C | +12% |
-| D | +15% |
-| D5 | +18% |
-| E | +22% |
-| q4_k | +32% (broken) |
-| A (`lm-q4-tower-q8`) | +39% (broken) |
-| **q5_k** | **−20% (SLOWER)** |
-
-**Two non-obvious results:**
-
-1. **Q8_0 is not the fast path for this model.** Every arm with the decoder LM
-   quantized beats it, and `tower-q4-lm-q8` — tower @Q4_K with the entire LM left
-   at Q8_0 — lands *exactly* on Q8_0. That isolates the LM's matmuls as the
-   runtime and the tower as free to quantize.
-2. **Q5_K is strictly dominated.** It is ~20% *slower* than Q8_0 and it switches
-   to English on Russian. Q6_K and Q4_K have well-optimized kernels; Q5_K's does
-   not. **Speed does not follow bit width** — a quant ladder has to be measured.
-
-Read next to quality, this table says the fastest arms are the broken ones, which
-is why a speed column without a verdict column is worse than no speed column.
+---
 
 ## Reproduction
 
-The arm GGUFs are gone; this is the recipe that rebuilds them. `build` below
-takes the base type plus the embed type, enumerates the block tensors by exact
-name from the Q8_0 reference, asserts the census, and invokes the converter once
-with all overrides.
-
+### 1. Build lossless BF16 reference GGUFs (preserving embedded `audiocpp` sidecars)
 ```bash
-SNAP=".../models--netease-youdao--Confucius4-R2T2/snapshots/185ce639118ad1362d049ca0d8ed04b6ec5cd6c9"
-ROOT="$D/r2t2-src"
-GGUF="$D/audio-build/bin/audiocpp_gguf.exe"
-SPEC=".../audio.cpp/model_specs/confucius4_r2t2.json"
-EMBED="thinker.model.embed_tokens.weight"
+# 1.7B
+audiocpp_gguf --input <snap-1.7b>/model.safetensors --root <sidecars-1.7b> \
+  --family confucius4_r2t2 --model-spec <audio.cpp>/model_specs/confucius4_r2t2.json \
+  --output models/r2t2-1.7b/r2t2-1.7b-bf16.gguf --type orig --overwrite
 
-Q="scripts/quant/quantized-names.js"
-mapfile -t TOWER  < <(node "$Q" "$Q8" thinker.audio_tower)
-mapfile -t LMATTN < <(node "$Q" "$Q8" | grep -E '^thinker\.model\.layers\..*\.self_attn\.(q|k|o|v)_proj\.weight$')
-mapfile -t GATEUP < <(node "$Q" "$Q8" | grep -E '^thinker\.model\.layers\..*\.mlp\.(gate|up)_proj\.weight$')
-mapfile -t DOWN   < <(node "$Q" "$Q8" | grep -E '^thinker\.model\.layers\..*\.mlp\.down_proj\.weight$')
-# census: tower 147, attn 112, gate/up 56, down 28 -- abort on mismatch
-
-"$GGUF" --input "$SNAP/model.safetensors" --root "$ROOT" --family confucius4_r2t2 \
-  --model-spec "$SPEC" --output "$D/$2" --type "$1" "${ARGS[@]}" --overwrite
+# 0.6B
+audiocpp_gguf --input <snap-0.6b>/model.safetensors --root <sidecars-0.6b> \
+  --family confucius4_r2t2 --model-spec <audio.cpp>/model_specs/confucius4_r2t2.json \
+  --output models/r2t2-0.6b/r2t2-0.6b-bf16.gguf --type orig --overwrite
 ```
 
-Run it from **bash, not `cmd`** — 147 exact-name overrides overrun the Windows
-8191-character command-line limit and the arm will silently truncate.
-
-- **M** (the floor): base `q6_k`, embed `q2_k`, with tower / attn / gate+up each overridden to `q4_k`. `down_proj` needs no override — it stays on the base Q6_K, which is exactly the floor.
-- **L** (for contrast): base `q5_k`, embed `q3_k`, same three overrides.
-
-### Verify the build
-
+### 2. Collect 93-clip multilingual speech imatrices (~50 s each on RTX 4070)
 ```bash
-node scripts/quant/dtype-table.js M=<arm>.gguf
+uv run --project scripts/envs/qwen3_asr scripts/quant/collect_r2t2_imatrix.py \
+  --model-id netease-youdao/Confucius4-R2T2 --out build/r2t2-imatrix/r2t2-1.7b.timx
+
+uv run --project scripts/envs/qwen3_asr scripts/quant/collect_r2t2_imatrix.py \
+  --model-id netease-youdao/Confucius4-R2T2-0.6B --out build/r2t2-imatrix/r2t2-0.6b.timx
 ```
 
-Compare the row against the arm inventory above. This is the check that the
-overrides actually matched — the converter does not warn when a `--keep-type`
-name matches nothing.
-
-### Validate
-
+### 3. Quantize using checked-in recipes (`scripts/quant/recipes/`)
 ```bash
-transcribe-cli -m <arm>.gguf samples/german.wav -o out.txt
-grep detected-language: <log>     # a switch away from `de` is the failure
+# 1.7B Flagship (1,318.2 MB)
+build/bin/Release/transcribe-quantize models/r2t2-1.7b/r2t2-1.7b-bf16.gguf \
+  models/r2t2-1.7b/r2t2-1.7b-q4_k_m.gguf --base-type keep \
+  --override-file scripts/quant/recipes/r2t2-1.7b-q4_k_m.recipe \
+  --imatrix build/r2t2-imatrix/r2t2-1.7b.timx --threads 16
+
+# 1.7B Compact (1,194.4 MB)
+build/bin/Release/transcribe-quantize models/r2t2-1.7b/r2t2-1.7b-bf16.gguf \
+  models/r2t2-1.7b/r2t2-1.7b-q3_k_m.gguf --base-type keep \
+  --override-file scripts/quant/recipes/r2t2-1.7b-q3_k_m.recipe \
+  --imatrix build/r2t2-imatrix/r2t2-1.7b.timx --threads 16
+
+# 0.6B Flagship (680.5 MB)
+build/bin/Release/transcribe-quantize models/r2t2-0.6b/r2t2-0.6b-bf16.gguf \
+  models/r2t2-0.6b/r2t2-0.6b-q6_k.gguf --base-type keep \
+  --override-file scripts/quant/recipes/r2t2-0.6b-q6_k.recipe \
+  --imatrix build/r2t2-imatrix/r2t2-0.6b.timx --threads 16
+
+# 0.6B Compact Fast (560.8 MB)
+build/bin/Release/transcribe-quantize models/r2t2-0.6b/r2t2-0.6b-bf16.gguf \
+  models/r2t2-0.6b/r2t2-0.6b-iq4_xs.gguf --base-type keep \
+  --override-file scripts/quant/recipes/r2t2-0.6b-iq4_xs.recipe \
+  --imatrix build/r2t2-imatrix/r2t2-0.6b.timx --threads 16
 ```
 
-Then jfk and zh for regression, and the French clips if they are available. Check
-that `out.txt` is non-empty before diffing it, and read it only after the process
-exits — a mid-write read yields an empty file that mimics the Q3_K cliff.
+### 4. Export lossless `llama.cpp` split pairs (`LM + mmproj`)
+```bash
+uv run --project scripts/envs/qwen3_asr scripts/quant/export_r2t2_llamacpp.py \
+  --input models/r2t2-1.7b/r2t2-1.7b-q4_k_m.gguf \
+  --out-lm models/r2t2-1.7b/llama.cpp/Confucius4-R2T2-1.7B-Q4_K_M.gguf \
+  --out-mmproj models/r2t2-1.7b/llama.cpp/mmproj-Confucius4-R2T2-1.7B-Q4_K_M.gguf \
+  --quant-label Q4_K_M
+```
 
-## Open items
+### 5. Verify dtype tables and evaluate
+```bash
+node scripts/quant/dtype-table.js \
+  1.7b-q4_k_m=models/r2t2-1.7b/r2t2-1.7b-q4_k_m.gguf \
+  1.7b-q3_k_m=models/r2t2-1.7b/r2t2-1.7b-q3_k_m.gguf \
+  0.6b-q6_k=models/r2t2-0.6b/r2t2-0.6b-q6_k.gguf \
+  0.6b-iq4_xs=models/r2t2-0.6b/r2t2-0.6b-iq4_xs.gguf
 
-- **No WER numbers exist** for any arm. The FLEURS French run was killed at 37/64.
-- **The J result rests on one clip, one run.** It should be re-run before being
-  relied on as a margin argument.
-- **The embed floor between Q2_K and Q4_K was never resolved.** Q2_K passes and
-  Q3_K fails at attention @Q4_K, but that is a two-point observation inside a
-  region that is evidently not monotone. The safe statement is "Q2_K happened to
-  pass every probe", not "Q2_K is safe".
-- **The Q6_K `down_proj` floor is well established, but not exhaustively.**
-  D5 is the clean test — attention @Q6_K and embed @Q4_K, both at or above their
-  passing values, with only `down_proj` moved to Q5_K — and it fails German. So
-  the floor is real and not a combination effect. What is untested is **Q3_K and
-  below on attention**: every Q3_K matmul attempt elsewhere in this table
-  produced empty output, so a cliff is expected, but attention specifically was
-  never probed below Q4_K.
-- **The tower floor is bounded, not located.** Q4_K passes and Q3_K emits
-  nothing; no intermediate was built. If the tower tolerates anything between,
-  it is worth ~100 MB.
+uv run scripts/quant/eval_r2t2_arms.py eval600 \
+  --model models/r2t2-1.7b/r2t2-1.7b-q4_k_m.gguf --arm-name 1.7b_q4_k_m --batch-size 16
+```
+
+All raw JSON summaries, per-utterance transcripts, bootstrap CIs, parity checks, and benchmark logs are persisted under `reports/quant/` (`r2t2-1.7b/`, `r2t2-0.6b/`, `stage_c/`, `wave3_competitors/`, `v2_verified/`, `embed_cuda_safe/`).

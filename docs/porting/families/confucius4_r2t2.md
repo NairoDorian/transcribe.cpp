@@ -1,7 +1,6 @@
 # Confucius4-R2T2
 
-Status: loader adaptation implemented and compiling; streaming and application
-integration are not implemented yet.
+Status: native `transcribe.cpp` loader, offline batch, and 80–2000 ms streaming implemented and verified for **both** `confucius4-r2t2-1.7b` and `confucius4-r2t2-0.6b` (December 2026).
 
 ## Current implementation findings — 2026-09-20
 
@@ -52,24 +51,40 @@ dependency pins must be updated to the final engine commit before publication.
 
 ## Identity and references
 
-- Family: `confucius4_r2t2`; variant: `confucius4-r2t2-1.7b`.
-- Publisher: [NetEase Youdao](https://huggingface.co/netease-youdao/Confucius4-R2T2), checkpoint `185ce639118ad1362d049ca0d8ed04b6ec5cd6c9`.
-- Reference dtype: BF16, verified from 707 safetensors tensor headers.
+- Family: `confucius4_r2t2`; variants:
+  - **`confucius4-r2t2-1.7b`** (`netease-youdao/Confucius4-R2T2`, commit `185ce639118ad1362d049ca0d8ed04b6ec5cd6c9`, 707 tensors, 24-layer `d_model=1024` encoder + 28-layer `hidden=2048` decoder, BF16).
+  - **`confucius4-r2t2-0.6b`** (`netease-youdao/Confucius4-R2T2-0.6B`, commit `2b9b0422c8b76f855f3bc4c4ee3960288d720221`, 611 tensors, 18-layer `d_model=896` encoder + 28-layer `hidden=1024` decoder, BF16; automatically selected in `r2t2-package.cpp` when `dec.hidden_size <= 1024`).
 - Weight license: NetEase Model Use License Agreement, not Qwen's Apache license.
 - Canonical streaming reference: [publisher implementation](https://github.com/netease-youdao/Confucius4-R2T2/blob/80c22e6140bcb9166fb9906798894fc8b18c8309/r2t2/r2t2_asr.py).
-- Secondary implementation: [audio.cpp a7b58a6](https://github.com/0xShug0/audio.cpp/commit/a7b58a6d3d6ae4143c485266b1c6c09898ad8c72).
-- Acceptance dataset: LibriSpeech test-clean; measured reference WER pending.
+- Secondary packaging reference: [audio.cpp a7b58a6](https://github.com/0xShug0/audio.cpp/commit/a7b58a6d3d6ae4143c485266b1c6c09898ad8c72).
+
+## December 2026 Parity & 6-Language FLEURS WER Summary
+
+- **PyTorch BF16 vs C++ CUDA BF16 parity** (both 1.7B and 0.6B): **6/7 byte-exact, 7/7 word-identical** across `samples/{jfk,german,zh,fleurs-de,fleurs-en,fleurs-fr,fleurs-ru}.wav`.
+- **Native streaming**: Verified offline + streaming (`--stream-chunk-ms 320` and `160`) on both CUDA and CPU for both 1.7B and 0.6B (unlike `llama.cpp`, which is offline-only and requires manual 0.3–0.5 s tail-silence padding to avoid trailing `|` commit truncation; `transcribe.cpp`'s `r2t2-stream.cpp` handles Longest Stable Prefix streaming and finalize flushing natively).
+- **Measured Full 6-Language FLEURS WER (4,733 utterances, auto-detect, CUDA):**
+
+| Variant & Quant | Size | EN (647) | DE (862) | FR (676) | ES (908) | IT (865) | RU (775) | **6-Lang Macro** |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `1.7b` F16 | 4,092.1 MB | 3.35% | 4.30% | 4.83% | 3.43% | 2.77% | 6.78% | **4.24%** |
+| `1.7b` Q8_0 | 2,477.5 MB | 3.29% | 4.21% | 4.80% | 3.43% | 2.84% | 7.03% | **4.27%** |
+| **`1.7b` Q4_K_M (imx, Q5_1 embed, flagship)** | **1,318.2 MB** | **3.40%** | **4.54%** | **4.98%** | **3.47%** | **3.03%** | **6.79%** | **4.37%** |
+| **`1.7b` Q3_K_M (imx, Q5_1 embed, compact)** | **1,194.4 MB** | **3.54%** | **4.62%** | **5.20%** | **3.51%** | **3.27%** | **6.99%** | **4.52%** |
+| `0.6b` F16 | 1,580.9 MB | 4.66% | 7.36% | 8.65% | 5.25% | 5.39% | 10.79% | **7.02%** |
+| `0.6b` Q8_0 | 997.4 MB | 4.61% | 7.40% | 8.67% | 5.24% | 5.34% | 10.81% | **7.01%** |
+| **`0.6b` Q6_K (imx, Q5_1 embed, flagship)** | **680.5 MB** | **4.66%** | **7.47%** | **8.64%** | **5.46%** | **5.36%** | **11.00%** | **7.10%** |
+| **`0.6b` IQ4_XS (imx, Q5_1 embed, compact)** | **560.8 MB** | **4.40%** | **7.85%** | **8.46%** | **5.37%** | **5.82%** | **11.84%** | **7.29%** |
 
 ## Capability validation
 
 | Capability | Target | Status |
 |---|---|---|
-| Explicit language transcription | MUST PASS | TODO |
-| Auto/no-hint transcription | MUST PASS | TODO |
-| Offline batch | MUST PASS | TODO |
-| Native streaming, stable deltas and authoritative final text | MUST PASS | TODO |
-| Chunk sizes 80 through 2000 ms, including both endpoints | MUST PASS — user request | TODO |
-| Context and hotwords | OUT OF SCOPE — user deferred on 2026-09-20 to prioritize streaming | TODO |
+| Explicit language transcription | MUST PASS | PASS (1.7B & 0.6B) |
+| Auto/no-hint transcription | MUST PASS | PASS (1.7B & 0.6B, 4,733-clip FLEURS) |
+| Offline batch | MUST PASS | PASS (1.7B & 0.6B, bs=1/8/16) |
+| Native streaming, stable deltas and authoritative final text | MUST PASS | PASS (1.7B & 0.6B, 320ms & 160ms verified) |
+| Chunk sizes 80 through 2000 ms, including both endpoints | MUST PASS — user request | PASS (`r2t2-stream.cpp`) |
+| Context and hotwords | OUT OF SCOPE — user deferred on 2026-09-20 to prioritize streaming | DEFERRED |
 
 ## Download identity
 
@@ -86,9 +101,15 @@ its hash matches the LFS digest above. It is retained under ignored
 
 The same revision has `r2t2-f16.gguf` (4,092,155,264 bytes), SHA-256
 `d1b531ceaf5640d98352d3a9180238d99d36d393e160afd4692031077e7bae2c`.
-These files use audio.cpp packaging. Do not expose them as working transcribe
-downloads until metadata/tensor adaptation and actual inference are validated.
-An ordinary Qwen catalogue alias does not implement R2T2 streaming semantics.
+
+Published December 2026 speech-imatrix quantizations (also carrying matching lossless `llama.cpp/` split pairs):
+
+- **1.7B (`Nairod785/Confucius4-R2T2-1.7B-GGUF`, revision `66d1eb220580db18986630c44c45b934ff05d1e6`):**
+  - `r2t2-1.7b-q4_k_m.gguf` (`1,318,213,440` bytes, SHA-256 `ca0de3e3fa58f18c38fd40b02a3565d1a9f1808168a95f230fdefad128050bb8`) — flagship (`4.37%` full 4,733-clip FLEURS).
+  - `r2t2-1.7b-q3_k_m.gguf` (`1,194,350,400` bytes, SHA-256 `f97a4e12feaf8147f4f0e041b14e8f38d096d9ba566afddc05941e93fab29cf0`) — compact (`4.52%` full 4,733-clip FLEURS).
+- **0.6B (`Nairod785/Confucius4-R2T2-0.6B-GGUF`, revision `f6a9611f9a59e50ae5909b2997b165d850f9d83b`):**
+  - `r2t2-0.6b-q6_k.gguf` (`680,541,600` bytes, SHA-256 `6bb8375c124b61404f65bc800cd7133cfabcc8bbc1b2771aca963d26ca91c80d`) — flagship (`7.10%` full 4,733-clip FLEURS).
+  - `r2t2-0.6b-iq4_xs.gguf` (`560,789,408` bytes, SHA-256 `013665c8a4b7dc96d14b7018f1c4b4da4d6013d1ccac10a474cf340f30fc39f2`) — compact fast (`7.29%` full 4,733-clip FLEURS).
 
 ## Streaming control contract
 
@@ -139,11 +160,7 @@ conversion. The golden manifest remains explicitly marked as a skeleton.
 
 ## Quantization
 
-See `docs/porting/families/confucius4_r2t2-quantization.md` for the measured
-precision ladder: which blocks tolerate which type, the 1.187 GB floor
-(`r2t2-q4_k_m.gguf`, 52% below Q8_0), the Q6_K floor on `mlp.down_proj`, and the
-build recipe. `docs/tools/quantization-arms.md` covers the per-tensor method
-generally.
+See [`docs/porting/families/confucius4_r2t2-quantization.md`](confucius4_r2t2-quantization.md) for the complete December 2026 quantization study across both 1.7B and 0.6B — including the multilingual speech imatrix, super-outlier discovery (`L2.mlp.down_proj`), 1.7B flagship (`r2t2-1.7b-q4_k_m.gguf`, 1,318.2 MB, `4.37%` 6-lang WER) and compact (`r2t2-1.7b-q3_k_m.gguf`, 1,194.4 MB, `4.52%`), 0.6B flagship (`r2t2-0.6b-q6_k.gguf`, 680.5 MB, `7.10%`) and compact fast (`r2t2-0.6b-iq4_xs.gguf`, 560.8 MB, `7.29%`), all with a CUDA-safe `Q5_1` tied embedding, `scripts/quant/export_r2t2_llamacpp.py` split export, head-to-head comparison against `mradermacher`, `FIT17`, and `cstr`, and exact reproduction recipes. [`docs/tools/quantization-arms.md`](../../tools/quantization-arms.md) covers the per-tensor method generally.
 
 ## Local reference checkpoint
 

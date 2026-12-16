@@ -1,193 +1,84 @@
-# Per-tensor quantization arms
+# Per-Tensor Quantization Arms & Speech Imatrix Calibration
 
-`docs/tools/quantization.md` covers `transcribe-quantize`, which applies a
-**preset** to a whole file according to a bucket policy. That is the right tool
-for shipping a model and it is the tool that should stay the default.
+[`docs/tools/quantization.md`](quantization.md) covers `transcribe-quantize`'s standard whole-file presets (`F16`, `Q8_0`, `Q6_K`, `Q5_K_M`, `Q4_K_M`, etc.). This document covers **per-tensor quantization arms** — building controlled mixed-precision variants with glob overrides and importance-matrix (imatrix) calibration so the accuracy cost of every tensor group, layer, and quant type can be measured cleanly.
 
-This document covers the other thing: building **arms** — variants that differ
-from each other in exactly one block, so that the effect of quantizing that
-block can be attributed. A preset cannot express "everything at Q6_K except
-`mlp.down_proj`, which stays at Q4_K", so the arms were built with the external
-`audiocpp_gguf` converter from the read-only `audio.cpp` tree.
+For worked end-to-end results on a real family, see [`docs/porting/families/confucius4_r2t2-quantization.md`](../porting/families/confucius4_r2t2-quantization.md).
 
-The tooling here is a means, not a policy. Per-tensor control is what you reach
-for when a preset's floor is too conservative and you want to know *which* block
-is actually paying for it.
+## Native Per-Tensor Tooling in `transcribe-quantize`
 
-## Why the bundled quantizer can't do this
+As of December 2026, `transcribe-quantize` natively supports per-tensor recipes, importance matrices, multithreading, and all 19 GGML K/IQ/legacy quant types — removing the earlier need to call an external converter with 147 command-line overrides.
 
-| | `transcribe-quantize` | `audiocpp_gguf` |
-|---|---|---|
-| unit of control | whole file | whole file **plus** per-tensor overrides |
-| selection | bucket policy (`Linear`, `Embed`, `ConvPw`, `Conv`, `Norm`) | exact source tensor name, or trailing-`*` prefix |
-| type menu | F16, Q4_0/1, Q5_0/1, Q8_0, Q6_K, Q5_K_M, Q4_K_M | orig, f16, bf16, q8_0, q2_k…q6_k |
-| accepts non-allowlisted types | no — loader allowlist enforced | yes; output is not guaranteed loadable |
-| output guarantee | loads in `transcribe` | **none** — verify before trusting |
+```bash
+build/bin/Release/transcribe-quantize INPUT.gguf OUTPUT.gguf \
+  --base-type keep \
+  --fallback-type q8_0 \
+  --override-file scripts/quant/recipes/<recipe>.recipe \
+  --imatrix build/<family>-imatrix/<variant>.timx \
+  --threads 16
+```
 
-The last row matters. `transcribe-quantize` only emits types the loader
-allowlist accepts (`kQuantLinearTypes`), so its output is loadable by
-construction. `audiocpp_gguf` will happily write a package the loader rejects.
-Every arm must therefore be opened and run, not just built.
+### CLI Flags & Override Semantics
 
-## `--keep-type` semantics
+| Flag | Behavior |
+|---|---|
+| `--base-type TYPE` | Default target dtype for unmatched tensors (`keep` preserves input dtype, e.g., keeps 1D norms/biases in BF16/F32). |
+| `--fallback-type TYPE` | Fallback dtype when a matched tensor's `ne0` is not divisible by the target block size (default `q8_0`). |
+| `--override PAT=TYPE` | Inline glob rule (`*` matches any substring, including mid-string wildcards like `thinker.model.layers.*.mlp.down_proj.weight=q6_k`). Repeatable. |
+| `--override-file PATH` | Line-delimited `PAT=TYPE` recipe file (`#` comments and blank lines ignored). |
+| `--imatrix PATH` | Binary `TIMX` v1 importance matrix file (`uint32 magic`, `uint32 version=1`, `uint32 n_tensors`, then per-tensor name + `n_vals` + `float32[]` column-wise mean-squared input activations). |
+| `--threads N` | Parallelizes tensor quantization across `N` worker threads (after sequential `ggml_quantize_init()`). |
 
-The whole method rests on this flag, and its behaviour is not obvious:
+**Rule precedence and safety traps:**
+1. **First matching rule wins.** Put specific per-layer rules (e.g. `thinker.model.layers.2.mlp.down_proj.weight=q6_k`) **before** wildcard rules (`thinker.model.layers.*.mlp.down_proj.weight=q4_k`).
+2. **Avoid overly broad wildcards that catch 1D norms/biases.** Patterns like `*.layers.*.weight` accidentally match 1D `layer_norm.weight`. Always target linear suffixes explicitly (`self_attn.*_proj.weight`, `fc1.weight`, `fc2.weight`, `conv_out.weight`, `proj1.weight`, `proj2.weight`).
+3. **Preserve `audiocpp.*` / sidecar KVs.** `transcribe-quantize` copies all GGUF metadata KVs verbatim, so embedded tokenizers, model specs, and configs remain intact.
+4. **Respect engine allowlists.** Every type in `TRANSCRIBE_QUANT_LINEAR_TYPES` (`src/transcribe-weights-util.h`) loads in `transcribe.cpp`. If targeting cross-engine compatibility with `audio.cpp`, restrict linear dtypes to `audio.cpp`'s subset: `{f32, f16, bf16, q8_0, q6_k, q4_k, q2_k}`.
+5. **Respect architecture invariants.** Some loaders fuse pairs of tensors (e.g., Qwen3-ASR `pack_gate_up` requires `gate_proj` and `up_proj` in each layer to share the same dtype).
 
-- **`--type <t>` is all-or-nothing per file.** It sets the default for every
-  tensor the converter is willing to quantize.
-- **`--keep-type <name>=<t>` overrides one tensor.** The base `--type` plus N
-  overrides *is* the arm — there is no other axis.
-- **Names are matched against the SOURCE safetensors tensor name**, not the
-  name the tensor ends up with in the GGUF. Getting this backwards silently
-  produces an arm with no overrides applied and the wrong size.
-- **A pattern is either an exact name or a trailing-`*` prefix.** There is no
-  mid-string wildcard. `thinker.model.layers.*.mlp.down_proj.weight` does *not*
-  work; you must enumerate the 28 names.
-- **First matching rule wins.** Order is significant when rules overlap.
-- **An override to a quantized type THROWS rather than falling back** if the
-  tensor is not 2D float or `shape.back() % blck_size != 0`. This is the trap
-  behind prefix rules: a `*-proj.weight`-style prefix that also catches a 1D
-  bias aborts the build instead of quietly skipping it. Enumerate exactly.
-- **An override beats the `use_f16_lookup` heuristic.** The converter pins
-  embedding-like tensors (`embed`, `codebook`) to F16 on its own. An explicit
-  override wins over that pin — which is the only reason the tied embedding is
-  available as a size lever at all.
+## Multilingual Speech Importance Matrix Calibration
 
-## Enumerating names, and checking the census
+Text-only LLMs calibrate imatrices on WikiText; **speech ASR models must calibrate on multilingual speech** covering both the audio encoder and the causal decoder:
 
-Because there is no mid-string wildcard, protecting half a model means listing
-its matmuls by exact name. Do not retype them. Dump them from a package the
-converter already got right — the Q8_0 reference — by reading the GGUF header
-directly.
+1. **Leak-free calibration split**: Combine tracked multilingual samples with a held-out tail slice from evaluation manifests (e.g., last 12 utterances of each FLEURS language, strictly excluded from all dev/eval/test splits).
+2. **Fast single-pass collection**: Forward-hook every `nn.Linear` (accumulating `sum(x^2)` per input channel `ne0`) and `nn.Embedding` (via tied `lm_head` / hidden input activations) in teacher-forced full-sequence passes (`scripts/quant/collect_r2t2_imatrix.py` calibrates 93 multilingual clips across 10+ languages in ~50 s on RTX 4070).
+3. **Inspect activation outliers before designing recipes**: Log per-tensor `rms_outlier_ratio = max(rms) / median(rms)` and `peak_abs`. On Confucius4-R2T2, this immediately exposed `L2.mlp.down_proj` (`rms_outlier_ratio = 3,709`, `peak_abs = 14,976` on 1.7B; `711` / `3,744` on 0.6B) plus the final 3–5 layers (`L23–27`) — allowing surgical 5-layer `Q6_K` protection instead of guessing blindly.
 
-`scripts/quant/quantized-names.js` does this: it reads the tensor-info table,
-prints the names whose dtype is quantized, and takes an optional scope prefix to
-filter.
+## Verify What You Built, Not What You Meant to Build
 
-The build script must then **assert a census** before invoking the converter —
-a count per block, aborting on mismatch. The failure mode this prevents is a
-build that succeeds while quantizing the wrong set of tensors, which looks fine
-until you notice the size is wrong. For R2T2 the census is tower 147, attention
-112, gate/up 56, down 28.
+After every build, inspect the actual on-disk GGUF tensor table with `scripts/quant/dtype-table.js`:
 
-## Command-line length
+```bash
+node scripts/quant/dtype-table.js arm=path/to/model.gguf
+```
 
-147 exact-name overrides do not fit in the Windows `cmd` limit (8191
-characters). Drive the converter from bash, not `cmd.exe`, or the arm silently
-truncates and comes out wrong. This is a real limit, not a style preference.
+It reports file size (`MB`), `audio.cpp` compatibility (`acpp`), per-block dtype summary (`attn_qk`, `attn_vo`, `gate/up`, `down`, `embed`, `tower`), and exact `MIXED{...}` counts.
 
-## Verify what you built, not what you meant to build
+## Tiered Validation Protocol
 
-After building an arm, read its dtype table back off disk with
-`scripts/quant/dtype-table.js`: one representative tensor per block, asserting
-uniformity within the block and flagging `MIXED` where the tower legitimately
-mixes. Never infer an arm's composition from the build script's intent — the
-flags are easy to get subtly wrong and the build does not complain.
+1. **Never screen on English/Chinese alone.** High-resource training languages mask severe quantization damage on out-of-distribution languages (e.g., German and Russian switching to English in auto-detect mode).
+2. **Stage A — Canary smoke (`canary`)**: 15 multilingual clips checking non-empty output, repetition loops, and `detected-language:`.
+3. **Stage B — Fast stratified dev sweep (`dev` / `dev256`)**: 64 utterances × 4 languages (`de`, `fr`, `ru`, `en`), auto-detect mode, single model load with `--batch-size 16` (~25–30 s/arm on CUDA). Use for rapid screening of ablations.
+4. **Stage B+ — Stratified 6-language showdown (`eval600`)**: 100 utterances × 6 FLEURS languages (`en`, `de`, `fr`, `es`, `it`, `ru`, excluding calibration tail), single model load (~50–85 s/model on CUDA, ~12,000 words, ±0.20 pp 95% CI). Ideal for comparing finalists and external community GGUFs head-to-head.
+5. **Stage C — Authoritative release verification (`full`, streaming, parity, bench)**:
+   - Full 6-language FLEURS (4,733 utterances) on flagship ships.
+   - Streaming parity (`--stream-chunk-ms 320` / `160`) to ensure quantization does not break prefix rollback or commit stability.
+   - CPU vs CUDA parity spot-check (`--batch-size 1`) across multilingual clips.
+   - Interleaved 4-rep (drop 1st) speed benchmark (`bench`) on **both** CUDA and CPU.
 
-The unit of a documented arm is the **dtype table**, not the command line that
-produced it. Two arms can have identical command lines and different contents if
-a name failed to match.
+## Empirical Principles That Generalize Across Speech Models
 
-## Validation protocol
-
-### `jfk` + `zh` is not a screen
-
-This is the most expensive lesson here. R2T2 is trained to score high on English
-and Chinese, so those are its two *easiest* inputs. An arm can match the
-reference exactly on both and still be broken.
-
-Concretely: `q5_k` matched Q8_0 exactly on jfk+zh and switched to English on
-Russian. E, D5 and N all passed jfk+zh and switched to English on German — three
-arms that were reported as passing on the strength of jfk+zh alone.
-
-**A probe only tests what the model is bad at.** Pick a clip in a language the
-model was *not* optimized for. For R2T2 that is German.
-
-### Use the model's own language detection
-
-`transcribe-cli` logs `detected-language:`. Grep that instead of scoring the
-transcript with a heuristic — it is the model's own answer about which language
-it thinks it is transcribing, which is precisely the failure being tested, and
-it is one grep. Across 8 arms × 5 French clips it read `fr` in 39/40 runs, and
-the single `en` was the real failure.
-
-Note the CLI runs these on **CPU** (`backend: CPU`), roughly 3× realtime, so a
-sweep is cheap but not instant.
-
-### Compare against the highest-precision reference, not against each other
-
-Arms should be diffed against F16 or Q8_0, never ranked against one another —
-two arms agreeing on wrong output is not evidence of anything.
-
-Textual comparison needs **three levels**, because they mean different things
-(`scripts/quant/fr-diff.js` implements them):
-
-| level | normalization | what a difference means |
-|---|---|---|
-| `raw` | none | punctuation and casing the model chose differently — benign |
-| `strict` | lowercase, punctuation stripped | orthography, including accents (`voilà` → `voila`) |
-| `loose` | strict + diacritics folded (NFD, drop `\p{Mn}`) | **content** drift — a dropped or substituted word |
-
-Only `loose` answers the question. Without the diacritic fold, `voila`/`voilà`
-is flagged as content drift when it is the same word. That is the same
-orthographic class as Japanese `五十円`/`50円` and `いけない`/`行けない` — different
-renderings of identical content, not a quality difference.
-
-### Empty output is a failure, not a pass
-
-A quantized matmul can fail hard and produce *nothing*. A harness that only
-diffs text will not notice; a harness that reads the exit code will see success.
-Check that output is non-empty before comparing it.
-
-### Read output files only after the process exits
-
-**A harness trap that produced a wrong published conclusion.** Polling for an
-output file and diffing it while the CLI is still writing yields an **empty
-transcript, which is indistinguishable from the "empty output" cliff.** An arm
-was falsely reported as emitting nothing until the file settled. Wait on process
-exit, not on file existence.
-
-## Speed
-
-Interleave arms rather than running all reps of one and then all reps of the
-next — thermal and cache state drift over a sweep and will look like a real
-difference. Four reps, drop the first, average the remaining three. Revert any
-win below the noise floor; a change that cannot be distinguished from noise is
-not a win.
-
-Speed is only meaningful next to quality. The two fastest arms in the R2T2
-ladder are both broken, so a speed table without a quality column is worse than
-no table.
-
-## What generalizes beyond R2T2
-
-1. **Quantization error is cumulative, not per-tensor.** There is no independent
-   per-tensor floor to look up. Block A at Q4_K may be fine alone and fatal in
-   combination with block B at Q4_K, because the budget is spent network-wide.
-2. **Blocks differ in cost per bit, and the ordering is architectural.** What
-   matters is whether a block's error writes into the residual stream or passes
-   through a bounded nonlinearity. `down_proj` writes into the residual, so its
-   error compounds through every remaining layer — the strictest floor.
-   `gate_proj`/`up_proj` pass through SwiGLU, which bounds the error — a looser
-   floor. Embeddings are a lookup: error enters once and leaves once and does
-   not compound at all — the loosest floor. This is why llama.cpp's Q4_K_M rule
-   protects `down_proj`, and it is worth checking that rule's step size against
-   your own model rather than assuming it transfers.
-3. **Low-bit matmuls are a cliff, not a slope.** Q3_K on a matmul produced empty
-   output in every attempt. There is no gradual degradation to trade against
-   size — the arm works or it does not, and the transition is fast.
-4. **Floors can be non-monotone.** A *higher*-precision block can fail where a
-   lower-precision one passes. Do not assume that stepping one block up in
-   precision buys safety, and do not treat a single passing arm as having
-   margin.
-5. **A tied embedding is a real size lever, and an unusual one.** When the
-   embedding matrix also serves as the output projection head, quantizing it
-   changes the logits directly. The converter's automatic F16 pinning of
-   embedding tensors must be overridden explicitly to exploit this.
-6. **A quant can preserve text on one language and switch language on another.**
-   Quality is not a scalar. Text similarity on the training distribution tells
-   you almost nothing about behaviour off it.
-7. **Better precision is not always slower in the ways you expect.** Optimizer
-   coverage per type dominates: Q5_K was *slower* than Q8_0 and Q6_K because its
-   kernel is less well optimized. A quant ladder must be measured, not derived
-   from bit width.
+1. **Quantization error is cumulative, and block sensitivity is architectural**:
+   - `mlp.down_proj` (writes directly into the residual stream, carries super-outliers like `L2` and final layers) → **strictest floor** (`Q6_K` on all or outlier layers).
+   - `self_attn.v_proj` + audio-to-LLM bridge (`conv_out`, `proj1`, `proj2`) + encoder `fc2` → **high ROI upgrades** (typically only 15–40 MB total, consistently lowering multilingual WER by 0.15–0.35 pp).
+   - `gate_proj`/`up_proj` (bounded by SwiGLU) → most tolerant LM matmuls on larger models (1.7B+ tolerates protected `Q3_K`; 0.6B stops at 4-bit `IQ4_XS`/`Q4_K`).
+   - Tied `embed_tokens` (serves as `lm_head`): huge size lever, but its floor depends on model capacity (`Q4_K` near-lossless on 1.7B; `Q2_K` costs +0.31 pp on 1.7B and +1.21 pp on 0.6B).
+2. **Handle non-256-divisible inner dimensions (`d_model=896`, `640`, `384`) explicitly**:
+   - K-quants (`Q4_K`/`Q5_K`/`Q6_K`/`IQ4_XS`) require `ne0 % 256 == 0`.
+   - For `ne0=896` audio towers (e.g., Qwen3-ASR / R2T2 0.6B), asymmetric 32-block **`Q5_1` / `Q4_1`** (with per-block `min` offset) outperform symmetric `Q4_0`/`Q5_0` and deliver fast CPU matmul kernels, while `Q8_0` preserves `audio.cpp` compatibility.
+3. **Never assume a quant type transfers across sub-networks or backends**:
+   - `IQ3_S` worked cleanly on the 1.7B audio tower (`5.39%` `dev256`) yet collapsed completely (`77–100%` WER) on the 1.7B LM decoder.
+   - `IQ4_XS` on 1.7B had 3.5× slower load time (`25.3 s` vs `7.1 s`) and slower CPU decode than `Q4_K`, whereas on 0.6B `IQ4_XS` was both more accurate and faster than `Q4_K`.
+4. **Apply the Artefact2 Cross-Model Scaling Rule**:
+   - Before shipping a high-bit quant of a smaller model (e.g., `0.6B F16`/`Q8_0` at 1.0–1.6 GB), compare it directly against a 3–4-bit quant of the next model size up (`1.7B Q3_K_M`/`Q4_K_M` at 1.06–1.26 GB). Larger models quantized cleanly almost always beat smaller unquantized models at the same footprint.
+5. **Apply accuracy-first proportionality**:
+   - Only ship distinct size tiers when each step saves a meaningful fraction of the model (e.g., ≥ 15–20% / ≥ 160–200 MB) without sacrificing multilingual stability. Always measure speed alongside accuracy on both GPU and CPU.

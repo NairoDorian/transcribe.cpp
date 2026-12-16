@@ -14,8 +14,18 @@ const GGML = {
   9: "Q8_1", 10: "Q2_K", 11: "Q3_K", 12: "Q4_K", 13: "Q5_K", 14: "Q6_K",
   15: "Q8_K", 16: "IQ2_XXS", 17: "IQ2_XS", 18: "IQ3_XXS", 19: "IQ1_S",
   20: "IQ4_NL", 21: "IQ3_S", 22: "IQ2_S", 23: "IQ4_XS", 24: "I8",
-  25: "I16", 26: "I32", 27: "I64", 28: "F64", 30: "BF16",
+  25: "I16", 26: "I32", 27: "I64", 28: "F64", 29: "IQ1_M", 30: "BF16",
+  34: "TQ1_0", 35: "TQ2_0", 42: "Q2_0", 96: "TQ1_G128",
 };
+
+// Weight types the audio.cpp confucius4_r2t2 loader accepts (allowlist in
+// src/community_models/confucius4_r2t2/assets.cpp, as extended by audio.cpp PR #1727).
+const AUDIOCPP_SUPPORTED = new Set(["F32", "F16", "BF16", "Q8_0", "Q5_1", "Q2_K", "Q3_K", "Q4_K", "Q6_K", "IQ4_XS"]);
+// Source types audio.cpp's vendored CUDA GET_ROWS kernel accepts. The tied token
+// embedding is read through GET_ROWS, so a K-quant or I-quant embedding aborts
+// audio.cpp on CUDA (getrows.cu: unsupported src0 type) even though CPU works.
+const CUDA_GET_ROWS_SUPPORTED = new Set(["F32", "F16", "BF16", "Q4_0", "Q4_1", "Q5_0", "Q5_1", "Q8_0"]);
+const EMBED_NAME = "thinker.model.embed_tokens.weight";
 
 const LIMIT = 256 * 1024 * 1024;
 function parse(path) {
@@ -46,33 +56,44 @@ function parse(path) {
   return rows;
 }
 
-// One block = every tensor matching the pattern. All must agree.
+// One block = every tensor matching the pattern. All must agree unless mixed.
 const BLOCKS = [
-  ["attn",  /^thinker\.model\.layers\.\d+\.self_attn\.\w+_proj\.weight$/],
+  ["attn_qk", /^thinker\.model\.layers\.\d+\.self_attn\.(q|k)_proj\.weight$/],
+  ["attn_vo", /^thinker\.model\.layers\.\d+\.self_attn\.(v|o)_proj\.weight$/],
   ["gate/up", /^thinker\.model\.layers\.\d+\.mlp\.(gate|up)_proj\.weight$/],
-  ["down",  /^thinker\.model\.layers\.\d+\.mlp\.down_proj\.weight$/],
-  ["embed", /^thinker\.model\.embed_tokens\.weight$/],
-  ["tower", /^thinker\.audio_tower\./],
+  ["down",    /^thinker\.model\.layers\.\d+\.mlp\.down_proj\.weight$/],
+  ["embed",   /^thinker\.model\.embed_tokens\.weight$/],
+  ["tower",   /^thinker\.audio_tower\..*\.weight$/],
 ];
+
+function summarize(hit) {
+  if (!hit.length) return "-";
+  const counts = {};
+  for (const r of hit) counts[r.type] = (counts[r.type] ?? 0) + 1;
+  const types = Object.keys(counts).sort();
+  if (types.length === 1) return types[0];
+  return `MIXED{${types.map((t) => `${t}:${counts[t]}`).join(",")}}`;
+}
 
 const arms = process.argv.slice(2);
 const table = [];
 for (const spec of arms) {
   const [tag, ...rest] = spec.split("=");
   const path = rest.join("=");
-  if (!fs.existsSync(path)) { table.push([tag, "MISSING", "", "", "", ""]); continue; }
+  if (!fs.existsSync(path)) { table.push([tag, "MISSING", "", "", "", "", "", "", ""]); continue; }
+  const sizeMB = (fs.statSync(path).size / 1e6).toFixed(1);
   const rows = parse(path);
-  const cells = [];
-  for (const [, re] of BLOCKS) {
-    const hit = rows.filter((r) => re.test(r.name));
-    if (!hit.length) { cells.push("-"); continue; }
-    const types = [...new Set(hit.map((r) => r.type))];
-    cells.push(types.length === 1 ? types[0] : `MIXED{${types.sort().join(",")}}`);
-  }
-  table.push([tag, ...cells]);
+  const cells = BLOCKS.map(([, re]) => summarize(rows.filter((r) => re.test(r.name))));
+  const weightRows = rows.filter((r) => r.name.endsWith(".weight"));
+  const typesOk = weightRows.every((r) => AUDIOCPP_SUPPORTED.has(r.type));
+  const embed = rows.find((r) => r.name === EMBED_NAME);
+  const cudaOk = !embed || CUDA_GET_ROWS_SUPPORTED.has(embed.type);
+  // yes = loads on audio.cpp CPU and CUDA; cpu = loads, but CUDA GET_ROWS aborts on the embedding.
+  const compat = typesOk ? (cudaOk ? "yes" : "cpu") : "no";
+  table.push([tag, sizeMB, compat, ...cells]);
 }
 
-const heads = ["arm", ...BLOCKS.map(([n]) => n)];
+const heads = ["arm", "MB", "acpp", ...BLOCKS.map(([n]) => n)];
 const w = heads.map((h, i) => Math.max(h.length, ...table.map((r) => String(r[i] ?? "").length)));
 console.log(heads.map((h, i) => h.padEnd(w[i])).join("  "));
 console.log(w.map((x) => "-".repeat(x)).join("  "));

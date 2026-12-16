@@ -11,9 +11,35 @@ reproduction recipe depends on them and a recipe that points at a deleted
 directory is not a recipe.
 
 These complement `scripts/convert-*.py` (per-family conversion) and the bundled
-`transcribe-quantize` (preset quantization, `docs/tools/quantization.md`). They
-do not convert or quantize anything themselves — they read GGUF headers and
-resample audio.
+`transcribe-quantize` (preset and per-tensor/imatrix quantization,
+`docs/tools/quantization.md`).
+
+## R2T2 Speech-Imatrix, Evaluation & `llama.cpp` Export Scripts
+
+### `collect_r2t2_imatrix.py`
+
+Collects a 93-clip leak-free multilingual speech importance matrix (`TIMX` v1)
+plus per-tensor activation outlier statistics (`*-activation-stats.json`) for
+`netease-youdao/Confucius4-R2T2` (1.7B) or `netease-youdao/Confucius4-R2T2-0.6B`.
+
+### `eval_r2t2_arms.py`
+
+Runs tiered accuracy and speed benchmarks (`canary`, `dev`, `eval600`, `full`,
+and interleaved 4-rep `bench`) against `transcribe-cli` on CUDA or CPU, emitting
+JSON reports with 95% bootstrap confidence intervals.
+
+### `export_r2t2_llamacpp.py`
+
+Losslessly splits a quantized single-file `audiocpp` Confucius4-R2T2 GGUF
+(1.7B or 0.6B) into a stock `llama.cpp` pair (`qwen3vl` LM + `clip` `qwen3a`
+`mmproj`) by raw block copy without re-quantizing, synthesizing Qwen3-ASR's
+sinusoidal position embeddings and writing the required `--jinja` chat template.
+
+### `recipes/`
+
+Checked-in `transcribe-quantize --override-file` per-tensor recipes for the
+shipped `r2t2-1.7b-{q4_k_m,q3_k_m}` and `r2t2-0.6b-{q6_k,iq4_xs}` quantizations
+(plus archived Pareto recipes).
 
 ## GGUF header readers
 

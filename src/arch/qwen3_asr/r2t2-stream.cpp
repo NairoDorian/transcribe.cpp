@@ -786,7 +786,7 @@ void release_r2t2_stream_gpu(QwenAsrSession * cc) noexcept {
 }
 
 bool is_r2t2_model(const QwenAsrModel * cm) {
-    return cm != nullptr && cm->variant == k_r2t2_variant;
+    return cm != nullptr && is_r2t2_variant(cm->variant);
 }
 
 }  // namespace

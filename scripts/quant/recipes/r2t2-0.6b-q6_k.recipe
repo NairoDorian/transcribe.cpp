@@ -1,0 +1,19 @@
+# Confucius4-R2T2-0.6B — Q6_K (Flagship Lossless, audio.cpp + transcribe.cpp compatible)
+# Expected size: ~691.5 MB (-56.3% vs BF16/F16, -30.7% vs Q8_0)
+# ne0=896 audio tower tensors use Q8_0 (896 % 256 != 0, audio.cpp compatible); all div256 tensors + embed use Q6_K.
+# Usage:
+#   transcribe-quantize r2t2-0.6b-bf16.gguf r2t2-0.6b-q6_k.gguf \
+#     --base-type keep --override-file scripts/quant/recipes/r2t2-0.6b-q6_k.recipe \
+#     --imatrix build/r2t2-imatrix/r2t2-0.6b.timx
+thinker.audio_tower.conv2d*.weight=f16
+thinker.model.embed_tokens.weight=q5_1
+thinker.model.layers.*.mlp.down_proj.weight=q6_k
+thinker.model.layers.*.mlp.gate_proj.weight=q6_k
+thinker.model.layers.*.mlp.up_proj.weight=q6_k
+thinker.model.layers.*.self_attn.*_proj.weight=q6_k
+thinker.audio_tower.layers.*.fc2.weight=q6_k
+thinker.audio_tower.conv_out.weight=q6_k
+thinker.audio_tower.layers.*.self_attn.*_proj.weight=q8_0
+thinker.audio_tower.layers.*.fc1.weight=q8_0
+thinker.audio_tower.proj1.weight=q8_0
+thinker.audio_tower.proj2.weight=q8_0

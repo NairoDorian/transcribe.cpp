@@ -22,12 +22,31 @@ reachable without a Python gap.
 
 ## CLI
 
+### Preset mode (default)
+
 ```bash
-build/bin/transcribe-quantize INPUT.gguf OUTPUT.gguf --quant PRESET
+build/bin/transcribe-quantize INPUT.gguf OUTPUT.gguf --quant PRESET [--threads N]
 ```
 
 Presets: `F16`, `Q4_0`, `Q4_1`, `Q5_0`, `Q5_1`, `Q8_0`, `Q6_K`,
 `Q5_K_M`, `Q4_K_M`. Names match `llama.cpp`'s `llama-quantize` exactly.
+
+### Per-tensor override & imatrix mode
+
+```bash
+build/bin/transcribe-quantize INPUT.gguf OUTPUT.gguf \
+  --base-type TYPE [--fallback-type TYPE] \
+  [--override PAT=TYPE ...] [--override-file PATH] \
+  [--imatrix PATH] [--threads N]
+```
+
+- `--base-type TYPE`: base dtype for unmatched tensors (`keep` preserves the source tensor dtype, e.g., leaving 1D norms/biases unchanged).
+- `--fallback-type TYPE`: fallback dtype when a matched tensor's `ne0` is not divisible by the target quant block size (default `q8_0`).
+- `--override PAT=TYPE` / `--override-file PATH`: first-match-wins glob rules (`*` matches any substring, including mid-string wildcards). Supports all GGML types in `TRANSCRIBE_QUANT_LINEAR_TYPES` (`f32`, `f16`, `bf16`, `q4_0`, `q4_1`, `q5_0`, `q5_1`, `q8_0`, `q2_k`, `q3_k`, `q4_k`, `q5_k`, `q6_k`, `iq2_xxs`, `iq2_xs`, `iq2_s`, `iq3_xxs`, `iq3_s`, `iq1_s`, `iq1_m`, `iq4_nl`, `iq4_xs`).
+- `--imatrix PATH`: loads a `TIMX` v1 binary importance matrix (per-tensor column-wise mean-squared input activations) and passes it directly into `ggml_quantize_chunk`.
+- `--threads N`: quantizes tensors across `N` worker threads (after sequential `ggml_quantize_init()`).
+
+See [`docs/tools/quantization-arms.md`](quantization-arms.md) for recipe design and speech imatrix calibration.
 
 Example:
 
@@ -205,8 +224,8 @@ Every family's loader (`src/arch/<family>/weights.cpp`) declares which
 ggml types it will accept for each bucket. Post-unification, these are
 shared constants:
 
-- `transcribe::weights::kQuantLinearTypes` — F32, F16, BF16, Q4_0/1,
-  Q5_0/1, Q8_0, Q4_K, Q5_K, Q6_K, TQ1_G128.
+- `transcribe::weights::kQuantLinearTypes` (`TRANSCRIBE_QUANT_LINEAR_TYPES` in `src/transcribe-weights-util.h`) — F32, F16, BF16, Q4_0/1,
+  Q5_0/1, Q8_0, Q2_K, Q3_K, Q4_K, Q5_K, Q6_K, IQ1_S, IQ1_M, IQ2_XXS, IQ2_XS, IQ2_S, IQ3_XXS, IQ3_S, IQ4_NL, IQ4_XS, TQ1_G128.
 - `transcribe::weights::kQuantConvTypes` — F32, F16.
 
 Every family must accept the full allowlist. A family that can't (e.g.
@@ -242,9 +261,9 @@ lossless for checkpoints in that format (first user: parakeet-redux; see
 ## Presets roadmap
 
 Today's preset table covers F16, the legacy block quants (Q4_0, Q4_1,
-Q5_0, Q5_1), Q8_0, Q6_K, Q5_K_M, and Q4_K_M. Planned additions:
-
-- Q3_K_S, IQ2_XXS, IQ4_XS — require imatrix support (not yet wired).
+Q5_0, Q5_1), Q8_0, Q6_K, Q5_K_M, and Q4_K_M. Lower-bit K-quants and IQ-quants
+(`Q2_K`, `Q3_K`, `IQ4_XS`, `IQ4_NL`, `IQ3_S`, etc.) are supported directly via
+`--override-file` + `--imatrix` (see `scripts/quant/recipes/`).
 
 ## Running in bulk
 
@@ -256,10 +275,9 @@ F32 baseline.
 
 ## Beyond presets
 
-A preset cannot express "everything at Q6_K except `mlp.down_proj`", so
-per-block analysis of a new family needs per-tensor control, which this tool
-does not offer. `docs/tools/quantization-arms.md` covers that workflow — the
-external converter, its override semantics, the census check, and the
-validation protocol that decides which arms are actually good. For worked
-results on one family see
-`docs/porting/families/confucius4_r2t2-quantization.md`.
+For per-block and per-layer mixed-precision recipes with importance-matrix
+calibration, use `transcribe-quantize --base-type keep --override-file ... --imatrix ...`.
+[`docs/tools/quantization-arms.md`](quantization-arms.md) covers the full workflow,
+imatrix calibration, census checks, and tiered validation protocol. For worked
+results on Confucius4-R2T2 (1.7B & 0.6B), see
+[`docs/porting/families/confucius4_r2t2-quantization.md`](../porting/families/confucius4_r2t2-quantization.md).

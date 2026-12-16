@@ -32,8 +32,8 @@ ggml_tensor * find_tensor(ggml_context *                   ctx_meta,
     }
     if (!type_ok) {
         // Build a short human-readable list of allowed types for the
-        // diagnostic. Stack buffer is plenty for 1-12 allowed types.
-        char   allowed_buf[192] = { 0 };
+        // diagnostic. Stack buffer is plenty for the full linear allowlist.
+        char   allowed_buf[384] = { 0 };
         size_t off              = 0;
         bool   first            = true;
         for (ggml_type allowed : allowed_types) {

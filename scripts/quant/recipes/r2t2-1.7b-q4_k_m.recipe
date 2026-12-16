@@ -1,0 +1,18 @@
+# Confucius4-R2T2-1.7B — Q4_K_M (Flagship Near-Lossless, audio.cpp + transcribe.cpp compatible)
+# Expected size: ~1259.9 MB (-69.2% vs BF16/F16, -49.1% vs Q8_0)
+# Usage:
+#   transcribe-quantize r2t2-1.7b-bf16.gguf r2t2-1.7b-q4_k_m.gguf \
+#     --base-type keep --override-file scripts/quant/recipes/r2t2-1.7b-q4_k_m.recipe \
+#     --imatrix build/r2t2-imatrix/r2t2-1.7b.timx
+thinker.audio_tower.conv2d*.weight=f16
+thinker.model.embed_tokens.weight=q5_1
+thinker.model.layers.*.mlp.down_proj.weight=q6_k
+thinker.model.layers.*.mlp.gate_proj.weight=q4_k
+thinker.model.layers.*.mlp.up_proj.weight=q4_k
+thinker.model.layers.*.self_attn.*_proj.weight=q4_k
+thinker.audio_tower.layers.*.self_attn.*_proj.weight=q4_k
+thinker.audio_tower.layers.*.fc1.weight=q4_k
+thinker.audio_tower.layers.*.fc2.weight=q4_k
+thinker.audio_tower.conv_out.weight=q4_k
+thinker.audio_tower.proj1.weight=q4_k
+thinker.audio_tower.proj2.weight=q4_k

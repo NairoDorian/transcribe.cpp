@@ -164,6 +164,21 @@ was removed. Before Silero integration the fork's Earshot files were also called
   app side, FreeSpeech also reads authoritative `StreamText::full` at finalize
   and reconciles any diverged prefix during feed, matching the `transcribe.h`
   contract.
+- **2026-12-16 — Confucius4-R2T2 1.7B upgraded quants & 0.6B support:**
+  The engine now accepts all 19 GGML quant linear types (`TRANSCRIBE_QUANT_LINEAR_TYPES`
+  including `Q3_K`, `Q5_1`, `IQ4_XS`) and auto-detects `confucius4-r2t2-0.6b`
+  (`r2t2-package.cpp`, `dec.hidden_size <= 1024`) alongside `1.7b`. FreeSpeech's
+  catalog (`scripts/gen_catalog.py` + `src-tauri/src/catalog/catalog.json`) was
+  updated to pin `Nairod785/Confucius4-R2T2-1.7B-GGUF` (`66d1eb220580db18986630c44c45b934ff05d1e6`:
+  `r2t2-1.7b-q4_k_m.gguf` default + `r2t2-1.7b-q3_k_m.gguf`) and add
+  `Nairod785/Confucius4-R2T2-0.6B-GGUF` (`f6a9611f9a59e50ae5909b2997b165d850f9d83b`:
+  `r2t2-0.6b-q6_k.gguf` default + `r2t2-0.6b-iq4_xs.gguf`), and FreeSpeech's local
+  GGUF capability probe (`model_capabilities.rs`) recognizes `audiocpp` /
+  `confucius4_r2t2` packages natively. Loading `r2t2-1.7b-q3_k_m.gguf` (`Q3_K`),
+  `r2t2-0.6b-iq4_xs.gguf` (`Q5_1`/`IQ4_XS`), and `0.6B` variant detection inside
+  FreeSpeech requires building against this updated engine commit (via
+  `TRANSCRIBE_DIR` locally, or once pushed to `main` and pinned in FreeSpeech's
+  `Cargo.lock`).
 
 ## History of the VAD branch
 

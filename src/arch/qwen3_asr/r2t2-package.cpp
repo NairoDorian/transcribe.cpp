@@ -180,7 +180,8 @@ transcribe_status prepare_r2t2_metadata(gguf_context * g) {
         for (auto k : { "audio_token_id", "audio_start_token_id", "audio_end_token_id" }) {
             u(std::string("stt.qwen3_asr.") + k, number(thinker, k));
         }
-        s("stt.variant", k_r2t2_variant);
+        const uint32_t dec_hidden = number(dec, "hidden_size");
+        s("stt.variant", dec_hidden <= 1024 ? k_r2t2_variant_0_6b : k_r2t2_variant);
         s("stt.frontend.type", "mel");
         u("stt.frontend.sample_rate", 16000);
         u("stt.frontend.num_mels", number(enc, "num_mel_bins"));

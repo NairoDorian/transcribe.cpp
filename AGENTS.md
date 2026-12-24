@@ -41,7 +41,7 @@ uv run --project scripts/envs/<family> scripts/<script>.py ...
   dependencies with `uv lock --upgrade` in each env directory — and where the
   env uses PyTorch, on the nightly CUDA index matching the local toolkit (the
   parakeet port env is the reference: `https://download.pytorch.org/whl/nightly/cu135`
-  for a CUDA 13.5 host). Last done 2026-12-08 (27 of 28 relocked; `cohere_v2`
+  for a CUDA 13.5 host). Last done 2026-12-24 (27 of 28 relocked; `cohere_v2`
   skipped due to its upstream local-path editable source; floors unchanged). Do it as its own commit; never mix fleet-wide dep bumps into a
   behavior-change commit.
 

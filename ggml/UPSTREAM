@@ -1,7 +1,7 @@
 repo: https://github.com/ggml-org/ggml.git
-sha:  4b326040f9303c302abf1ab9703261be2286b167
-version: 1.2.0
-date: 2026-12-04
+sha:  1b7fc2e968acd728a254926a97e673ce375e0942
+version: 1.3.0
+date: 2026-12-16
 patches:
   patches/ggml/0001-fix-threadpool-oversubscription.patch
   patches/ggml/0002-backend-reg-filter.patch
@@ -13,6 +13,7 @@ patches:
   patches/ggml/0102-tq1_g128-ternary.patch
   patches/ggml/0103-cuda-decode-kv-trim-and-mmvq-rows.patch
   patches/ggml/0104-cpu-barrier-yield-only-when-oversubscribed.patch
+  patches/ggml/0105-vulkan-uma-prefer-host-cached.patch
 
 The `version` and `date` lines are conveniences for humans reviewing a pin bump:
 they are read from the vendored ggml/CMakeLists.txt and the upstream commit

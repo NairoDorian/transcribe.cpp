@@ -126,6 +126,7 @@ sdist.exclude = [
   "/ggml/src/ggml-cann/",
   "/ggml/src/ggml-et/",
   "/ggml/src/ggml-hexagon/",
+  "/ggml/src/ggml-hrx/",
   "/ggml/src/ggml-musa/",
   "/ggml/src/ggml-opencl/",
   "/ggml/src/ggml-openvino/",

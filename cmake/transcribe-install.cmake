@@ -309,6 +309,11 @@ if(NOT TRANSCRIBE_BUILD_SHARED AND NOT TRANSCRIBE_SHARED_EMBED)
         else()
             list(APPEND _system_libs vulkan)
         endif()
+        if(NOT TRANSCRIBE_GGML_BACKEND_DL AND NOT GGML_VULKAN_SHADERC_SHARED)
+            # ggml 1.3.0 compiles Vulkan shaders on demand with shaderc and
+            # installs this combined archive alongside static ggml-vulkan.
+            list(APPEND _libraries ggml-vulkan-shaderc-combined)
+        endif()
     endif()
     if("rocm" IN_LIST _kinds)
         # ggml-hip is an archive in this posture, but its HIP/rocBLAS/hipBLAS

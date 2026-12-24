@@ -330,7 +330,7 @@ jobs:
     env:
       # LunarG prunes old SDK downloads — when bumping, verify the URL exists.
       # Keep in lockstep with cuda-windows.yml and wheel-windows (python-wheels.yml).
-      VULKAN_VERSION: "1.4.363.0"
+      VULKAN_VERSION: "1.4.370.0"
     steps:
       # Registry is read at process start, so all later steps see stock limits.
       - name: Force stock path limits (LongPathsEnabled=0)

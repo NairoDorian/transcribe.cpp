@@ -62,9 +62,9 @@ transcribe-cpp-sys = { version = "0.6.0", path = "../../..", default-features = 
 # (Task / Feature / ExtSlot carry their C value in the types crate instead).
 # scripts/release/prepare.py keeps the pin in step with the release version.
 transcribe-cpp-types = { version = "=0.6.0", path = "../transcribe-cpp-types" }
-thiserror = "2.0.21"
+thiserror = "2.0.24"
 log = "0.4.35"
-serde = { version = "1.0.229", features = ["derive"], optional = true }
+serde = { version = "1.0.230", features = ["derive"], optional = true }
 
 [dev-dependencies]
 hound = "3.5.1"

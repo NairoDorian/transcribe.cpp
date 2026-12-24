@@ -26,7 +26,7 @@
 # runs in the same flow.
 
 [build-system]
-requires = ["scikit-build-core>=1.1.2"]
+requires = ["scikit-build-core>=1.2.1"]
 build-backend = "scikit_build_core.build"
 
 [project]
@@ -79,7 +79,7 @@ metadata.version.result = "{major}.{minor}.{patch}"
 
 # The C++ project lives at the repo root; this package builds from a checkout.
 cmake.source-dir = "../.."
-cmake.version = ">=4.4.4"
+cmake.version = ">=4.5.1"
 ninja.version = ">=1.13.2"
 
 wheel.py-api = "py3"

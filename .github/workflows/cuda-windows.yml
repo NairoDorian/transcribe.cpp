@@ -53,7 +53,7 @@ jobs:
       # LunarG prunes old SDK downloads — when bumping, verify the URL exists.
       # Keep in lockstep with wheel-windows (python-wheels.yml) and
       # rust-windows-deep-path (rust-ci.yml).
-      VULKAN_VERSION: "1.4.363.0"
+      VULKAN_VERSION: "1.4.370.0"
     steps:
       - uses: actions/checkout@v7.0.1
       # vcvars for the whole job: nvcc needs cl.exe, and the Ninja generator

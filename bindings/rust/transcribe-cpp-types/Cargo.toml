@@ -24,7 +24,7 @@ serde = ["dep:serde"]
 # (a daemon talking to transcribe.cpp worker processes, say) never compiles or
 # links the engine. rust-ci asserts the dependency tree stays this small.
 [dependencies]
-serde = { version = "1.0.229", features = ["derive"], optional = true }
+serde = { version = "1.0.230", features = ["derive"], optional = true }
 
 [dev-dependencies]
 postcard = { version = "1.2.0", default-features = false, features = ["alloc"] }

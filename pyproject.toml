@@ -16,7 +16,7 @@
 # (the binding is ctypes), only the native artifact directory.
 
 [build-system]
-requires = ["scikit-build-core>=1.1.2"]
+requires = ["scikit-build-core>=1.2.1"]
 build-backend = "scikit_build_core.build"
 
 [project]
@@ -76,7 +76,7 @@ metadata.version.input = "include/transcribe.h"
 metadata.version.regex = '(?sx) TRANSCRIBE_VERSION_MAJOR \s+ (?P<major>\d+) .*? TRANSCRIBE_VERSION_MINOR \s+ (?P<minor>\d+) .*? TRANSCRIBE_VERSION_PATCH \s+ (?P<patch>\d+)'
 metadata.version.result = "{major}.{minor}.{patch}"
 
-cmake.version = ">=4.4.4"
+cmake.version = ">=4.5.1"
 ninja.version = ">=1.13.2"
 
 # ctypes binding: no compiled Python, one wheel per platform spans all CPythons.

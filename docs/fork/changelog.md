@@ -5,6 +5,51 @@ the commits that carry the detail; `git show <sha>` has the measurements. Most
 upstream merges are not listed (`git log --merges upstream/main..HEAD`); the
 ones listed carry fork-side merge decisions. Overview: [README.md](README.md).
 
+## 2026-12-24 — ggml 1.3.0 bump and full dependency refresh
+
+Commits: `894d0cec` (`ggml` `v1.2.0` → `v1.3.0`), `7b3b1f99` (Rust, npm,
+Python packaging/locks, CI, Vulkan SDK, `clang-format`), `3f071772`
+(`scripts/envs/*`).
+
+- **`ggml` `1.2.0` → `1.3.0` (`1b7fc2e9`):** Re-vendored via
+  `scripts/sync-ggml.sh` and refreshed conflicting patches `0101` (`clear()`
+  moved to `common-context.cuh`), `0102` (coexistence with upstream
+  `GGML_TYPE_PTQ1_0 = 143` / `GGML_TYPE_COUNT = 144`, `quantize-types.cuh`,
+  and `mmvq.cu` `type_dst` parameter), and `0103` (`fattn.cu` /
+  `fattn-common.cuh` split preserving upstream `uint3 ne33` shared-mask
+  indexing alongside our `ne31_max` decode-window scan). Updated
+  `cmake/transcribe-install.cmake` for static `ggml-vulkan-shaderc-combined`
+  and excluded `/ggml/src/ggml-hrx/` from `pyproject.toml` sdist.
+  `scripts/sync-ggml.sh --check` prints `CHECK OK`.
+- **Core & tooling dependencies:** Rust (`thiserror` `2.0.24`, `serde`
+  `1.0.230`, `cc` `1.15.0`, `libc` `0.2.192`, `rustc-hash` `2.1.5`; kept
+  `postcard = "1.2.0"`), TypeScript (`koffi` `^3.5.1` + `allowScripts`,
+  `typescript` `7.2.0-dev.20261217.1`, 0 vulnerabilities), Python
+  (`scikit-build-core>=1.2.1`, `cmake.version = ">=4.5.1"`,
+  `bindings/python/uv.lock` → `numpy` `2.6.0rc1`, `pygments` `2.21.1`),
+  CI/Vulkan SDK (`VULKAN_VERSION` / `VULKAN_SDK_TAG` `1.4.370.0`,
+  `cibuildwheel>=4.4.0,<5`), and `clang-format` `23.1.5` → `23.1.8` (457 files
+  checked, 0 diffs). Verified `examples/common/dr_wav.h` is already
+  byte-identical to `mackron/dr_libs` `dfbebc36` and left `dr_wav.UPSTREAM`
+  unchanged.
+- **Reference Python environments (`scripts/envs/*`):** Ran
+  `uv lock --upgrade` across 27 of 28 envs (`cohere_v2` skipped due to its
+  upstream local-path editable source); updated `AGENTS.md`.
+- **Post-bump verification:**
+  - CPU Release: `lint_teardown.cmake` pass, `ctest` 82/83 pass (1 skip),
+    Parakeet-Redux `TQ1_F16` JFK exact (6x RT).
+  - CUDA 13.5 (`sm_89`): Parakeet-Redux `TQ1_F16` (24x RT) and R2T2 1.7B
+    `Q4_K_M` offline (19x RT) + streaming (53.5 ms final pass) JFK exact.
+  - Vulkan (`NV_coopmat2v`, runtime `shaderc` v2026.4 via
+    `-DGGML_VULKAN_SHADERC_SOURCE_DIR`): `--list-devices`, Parakeet-Redux
+    `TQ1_F16` and R2T2 1.7B `Q4_K_M` JFK exact.
+  - Shared Release: `ctest` 6/6 pass (`0.22s`).
+  - Bindings: Rust `clippy -- -D warnings`, `cargo test -- --test-threads=1`
+    (all suites pass), `xtask bindgen --check`, `rust_package_audit.py` (6.2 MiB);
+    TypeScript `npm test` 37/37 pass (57 canary skips); Python lane mirror,
+    version sync, `generate.py --check`, `swift_abihash_check`, and `pytest`
+    179/179 pass (80 canary skips).
+
 ## 2026-12-08 — ggml 1.2.0 bump and full dependency refresh
 
 Commits: `0a22ce02` (`ggml` `v1.1.0` → `v1.2.0`), `79ded1c0` (Rust, npm, CI,

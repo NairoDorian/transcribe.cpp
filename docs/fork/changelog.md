@@ -5,6 +5,38 @@ the commits that carry the detail; `git show <sha>` has the measurements. Most
 upstream merges are not listed (`git log --merges upstream/main..HEAD`); the
 ones listed carry fork-side merge decisions. Overview: [README.md](README.md).
 
+## 2026-12-26 — fork audit bug fixes and regression tests
+
+- **CUDA graph eviction locking (`ggml/src/ggml-cuda/ggml-cuda.cu`, patch `0101`):**
+  Acquired `ggml_cuda_lock`, waited for `ggml_cuda_lock_counter == 0`, and added
+  `cudaDeviceSynchronize()` before `cuda_graphs.erase(graph_key)` in
+  `ggml_backend_cuda_clear_graph` (matching `ggml_backend_cuda_trim_pools`).
+  Verified `git apply --directory=ggml --check --reverse` on `0101`.
+- **Conformer GLU cleanup (`src/conformer/conformer.cpp`):** Dropped the stale
+  full-tensor `ggml_sigmoid(ctx, x)` workaround now that all four `ggml v1.3.0`
+  backends support row-contiguous strided views on `GGML_UNARY_OP_SIGMOID`.
+- **Thread and barrier safety:** Replaced raw `std::vector<std::thread>` in
+  `src/arch/cohere_v2/align.cpp` with `transcribe::run_on_threads`; added a
+  deadlock-free `std::atomic<bool> aborted` gate synchronized through the first
+  `std::barrier` phase in Earshot v1/v2 `release_missing` so a worker launch
+  failure never clobbers `out[]`.
+- **Frontend, decoder, and SIMD hardening:** Fixed scalar
+  `compute_filterbank_dot` over-reading up to 3 bins past `k_end` and masked
+  zero-bin `compute_magnitude_spectrum_f32` outputs to exact `0.0f` on AVX2/NEON
+  (`src/transcribe-spectrum-simd.h`); guarded `parakeet` `token_confidence`
+  against leading/interior `NaN`, all-`-inf`, `+inf`, and non-finite `sum_exp`
+  (`src/arch/parakeet/decoder.cpp`); propagated `n_threads` through
+  `KaldiFbankFrontend::compute` (passing `cc->n_threads` on single-shot and `1`
+  inside `parallel_for_all` batch loops in `sensevoice` and `funasr_nano`);
+  handled `pad_mode == "none"` in the non-pow2 path of `src/transcribe-mel.cpp`;
+  added `!ready()` guards in `src/transcribe-fft-pow2.h`; and added `catch (...)`
+  defense-in-depth in `transcribe-denoise.cpp` and `transcribe-vad-gate.cpp`.
+- **Verification:** Added targeted regressions in `tests/mel_unit.cpp` and
+  `tests/parakeet_language_mask_unit.cpp`; `clang-format@23.1.8` passed on all
+  16 modified C/C++ files; `lint_teardown.cmake` passed; Release CPU `ctest`
+  passed 82/83 (1 skip, 0 fail); Rust workspace `cargo test --workspace -- --test-threads=1`
+  passed all unit, integration, and doc tests.
+
 ## 2026-12-24 — ggml 1.3.0 bump and full dependency refresh
 
 Commits: `894d0cec` (`ggml` `v1.2.0` → `v1.3.0`), `7b3b1f99` (Rust, npm,

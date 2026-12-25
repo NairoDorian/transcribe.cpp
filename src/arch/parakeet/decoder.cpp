@@ -1425,10 +1425,20 @@ float token_confidence(const float * token_logits, int n_token_classes, std::vec
     }
     // Numerically stable softmax: subtract max before exp.
     float max_logit = token_logits[0];
+    if (std::isnan(max_logit)) {
+        return 0.0f;
+    }
     for (int i = 1; i < n_token_classes; ++i) {
-        if (token_logits[i] > max_logit) {
-            max_logit = token_logits[i];
+        const float v = token_logits[i];
+        if (std::isnan(v)) {
+            return 0.0f;
         }
+        if (v > max_logit) {
+            max_logit = v;
+        }
+    }
+    if (!std::isfinite(max_logit)) {
+        return 0.0f;
     }
     if (static_cast<int>(scratch_probs.size()) < n_token_classes) {
         scratch_probs.resize(static_cast<size_t>(n_token_classes));
@@ -1448,6 +1458,9 @@ float token_confidence(const float * token_logits, int n_token_classes, std::vec
             active[n_active++] = e;
             sum_exp += static_cast<double>(e);
         }
+    }
+    if (n_active == 0 || !(sum_exp > 0.0) || !std::isfinite(sum_exp)) {
+        return 0.0f;
     }
     const float inv_sum = static_cast<float>(1.0 / sum_exp);
     double      entropy = 0.0;

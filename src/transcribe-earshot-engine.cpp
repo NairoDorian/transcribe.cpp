@@ -15,6 +15,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <barrier>
 #include <cctype>
 #include <cmath>
@@ -1208,8 +1209,9 @@ void score_frames(const float * samples, int64_t n_samples, int n_threads, float
             begin = n * tid / workers;
             end   = n * (tid + 1) / workers;
         };
-        std::barrier<> phase(workers);
-        const auto     sync = [&phase, workers] {
+        std::barrier<>    phase(workers);
+        std::atomic<bool> aborted{ false };
+        const auto        sync = [&phase, workers] {
             if (workers > 1) {
                 phase.arrive_and_wait();
             }
@@ -1219,29 +1221,34 @@ void score_frames(const float * samples, int64_t n_samples, int n_threads, float
             int64_t b = 0;
             int64_t e = 0;
             share(count, tid, b, e);
-            for (int64_t i = b; i < e; ++i) {
-                // Pre-emphasis only needs the previous sample, so each window
-                // recomputes it and frames are independent.
-                const int64_t     frame = block + i;
-                alignas(64) float windowed[kWindowSize];
-                const int64_t     first = (frame - (kContextFrames - 1)) * kFrameSize;
-                if (first > 0) {
-                    k.emphasis_window(samples + first, w.hann_window.data(), windowed);
-                } else {
-                    for (int64_t j = 0; j < kWindowSize; ++j) {
-                        const int64_t g          = first + j;
-                        float         emphasised = 0.0f;
-                        if (g >= 0) {
-                            const float sample = samples[g] * 32768.0f;
-                            const float prev   = g > 0 ? samples[g - 1] * 32768.0f : 0.0f;
-                            emphasised         = sample - kPreEmphasis * prev;
+            if (!aborted.load(std::memory_order_acquire)) {
+                for (int64_t i = b; i < e; ++i) {
+                    // Pre-emphasis only needs the previous sample, so each window
+                    // recomputes it and frames are independent.
+                    const int64_t     frame = block + i;
+                    alignas(64) float windowed[kWindowSize];
+                    const int64_t     first = (frame - (kContextFrames - 1)) * kFrameSize;
+                    if (first > 0) {
+                        k.emphasis_window(samples + first, w.hann_window.data(), windowed);
+                    } else {
+                        for (int64_t j = 0; j < kWindowSize; ++j) {
+                            const int64_t g          = first + j;
+                            float         emphasised = 0.0f;
+                            if (g >= 0) {
+                                const float sample = samples[g] * 32768.0f;
+                                const float prev   = g > 0 ? samples[g - 1] * 32768.0f : 0.0f;
+                                emphasised         = sample - kPreEmphasis * prev;
+                            }
+                            windowed[j] = emphasised * w.hann_window[static_cast<size_t>(j)];
                         }
-                        windowed[j] = emphasised * w.hann_window[static_cast<size_t>(j)];
                     }
+                    k.features(w, windowed, features.data() + (i + 2) * kMels);
                 }
-                k.features(w, windowed, features.data() + (i + 2) * kMels);
             }
             sync();
+            if (aborted.load(std::memory_order_acquire)) {
+                return;
+            }
             share(tiles, tid, b, e);
             for (int64_t t = b; t < e; ++t) {
                 const int64_t begin = t * kTile;
@@ -1285,7 +1292,8 @@ void score_frames(const float * samples, int64_t n_samples, int n_threads, float
         // A worker that failed to launch never reaches the barrier: drop its
         // place (and tid 0's, which then does not run) so the launched ones
         // finish their phases and the launch error reaches the caller.
-        const auto release_missing = [&phase](int n_missing) {
+        const auto release_missing = [&phase, &aborted](int n_missing) {
+            aborted.store(true, std::memory_order_release);
             for (int i = 0; i < n_missing; ++i) {
                 phase.arrive_and_drop();
             }

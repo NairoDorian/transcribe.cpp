@@ -133,7 +133,10 @@ KaldiFbankFrontend::KaldiFbankFrontend(KaldiFbankParams params) :
     }
 }
 
-int KaldiFbankFrontend::compute(const float * pcm, size_t n_samples, std::vector<float> & out_features) const {
+int KaldiFbankFrontend::compute(const float *        pcm,
+                                size_t               n_samples,
+                                std::vector<float> & out_features,
+                                int                  n_threads) const {
     const int win_length = params_.win_length;
     const int hop_length = params_.hop_length;
     const int n_mels     = params_.n_mels;
@@ -161,14 +164,15 @@ int KaldiFbankFrontend::compute(const float * pcm, size_t n_samples, std::vector
     // Mel features [T_frames, n_mels] row-major.
     std::vector<float> mel(static_cast<size_t>(T_frames) * n_mels, 0.0f);
 
-    const int n_threads = (T_frames >= 64) ? std::max(1, std::min(default_n_threads(), T_frames / 32)) : 1;
+    const int eff_threads = n_threads > 0 ? n_threads : default_n_threads();
+    const int workers     = (T_frames >= 64) ? std::max(1, std::min(eff_threads, T_frames / 32)) : 1;
 
     auto worker = [&](int tid) {
         std::vector<double> fft_scratch(fft_pow2_.scratch_doubles());
         std::vector<float>  frame_f(static_cast<size_t>(win_length), 0.0f);
         std::vector<float>  power(static_cast<size_t>(n_freq), 0.0f);
 
-        for (int t = tid; t < T_frames; t += n_threads) {
+        for (int t = tid; t < T_frames; t += workers) {
             // Step 1-2: read frame, upscale, and accumulate DC mean in one pass.
             const size_t base = static_cast<size_t>(t) * hop_length;
             double       sum  = 0.0;
@@ -212,10 +216,10 @@ int KaldiFbankFrontend::compute(const float * pcm, size_t n_samples, std::vector
         }
     };
 
-    if (n_threads <= 1) {
+    if (workers <= 1) {
         worker(0);
     } else {
-        run_on_threads(n_threads, worker);
+        run_on_threads(workers, worker);
     }
 
     // Step 9: LFR stacking. Mirrors funasr.frontends.wav_frontend.apply_lfr.

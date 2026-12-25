@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <limits>
 #include <vector>
 
 namespace {
@@ -97,6 +98,26 @@ void test_token_confidence() {
         const float              got = token_confidence_f32(v.data(), static_cast<int>(v.size()), scratch);
         const float              ref = naive_token_confidence(v);
         CHECK(std::fabs(got - ref) < 1e-6f);
+    }
+
+    // Non-finite inputs return 0.0f instead of 1.0f; mixed finite + -inf stays finite.
+    {
+        const float              nan = std::numeric_limits<float>::quiet_NaN();
+        const float              inf = std::numeric_limits<float>::infinity();
+        const std::vector<float> v0  = { nan, 1.0f, 2.0f };
+        const std::vector<float> v1  = { 1.0f, nan, 2.0f };
+        const std::vector<float> v2  = { -inf, -inf, -inf };
+        const std::vector<float> v3  = { 1.0f, inf, 2.0f };
+        const std::vector<float> v4  = { 1.25f, -inf, -0.75f };
+        CHECK(token_confidence_f32(v0.data(), static_cast<int>(v0.size()), scratch) == 0.0f);
+        CHECK(token_confidence_f32(v1.data(), static_cast<int>(v1.size()), scratch) == 0.0f);
+        CHECK(token_confidence_f32(v2.data(), static_cast<int>(v2.size()), scratch) == 0.0f);
+        CHECK(token_confidence_f32(v3.data(), static_cast<int>(v3.size()), scratch) == 0.0f);
+        const float got4 = token_confidence_f32(v4.data(), static_cast<int>(v4.size()), scratch);
+        const float ref4 = naive_token_confidence(v4);
+        CHECK(std::isfinite(got4));
+        CHECK(got4 > 0.0f && got4 < 1.0f);
+        CHECK(std::fabs(got4 - ref4) < 1e-6f);
     }
 }
 

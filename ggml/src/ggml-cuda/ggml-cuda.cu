@@ -3370,10 +3370,16 @@ void ggml_backend_cuda_clear_graph(ggml_backend_t backend, const ggml_cgraph * g
     if (backend == nullptr || !ggml_backend_is_cuda(backend) || graph == nullptr || graph->n_nodes <= 0) {
         return;
     }
+    // Wait for any in-flight CUDA graph capture on another thread before
+    // synchronizing and destroying a captured graph exec (cudaDeviceSynchronize
+    // / cudaGraphExecDestroy during stream capture causes CUDA error 900).
+    std::unique_lock<std::mutex> lock(ggml_cuda_lock);
+    ggml_cuda_lock_cv.wait(lock, []{ return ggml_cuda_lock_counter.load(std::memory_order_relaxed) == 0; });
     // Same key ggml_backend_cuda_context::cuda_graph() looks the entry up by.
     const void * graph_key = graph->nodes[0];
     ggml_backend_cuda_context * cuda_ctx = (ggml_backend_cuda_context *) backend->context;
     ggml_cuda_set_device(cuda_ctx->device);
+    CUDA_CHECK(cudaDeviceSynchronize());
     cuda_ctx->cuda_graphs.erase(graph_key);
 #else
     GGML_UNUSED(backend);

@@ -90,6 +90,9 @@ class RealFftPow2 {
     // `scratch` (it is read in-place via bit-reversed scatter if aliased? No:
     // require non-aliasing so we scatter directly in bit-reversed order!).
     void power_spectrum_f32(const double * real_in, float * power_out, double * scratch) const noexcept {
+        if (!ready()) {
+            return;
+        }
         // Pack even/odd real samples into M complex numbers in bit-reversed order.
         for (int i = 0; i < m_; ++i) {
             const int dst        = bitrev_[static_cast<size_t>(i)];
@@ -107,6 +110,9 @@ class RealFftPow2 {
                                      const double * window,
                                      float *        power_out,
                                      double *       scratch) const noexcept {
+        if (!ready()) {
+            return;
+        }
         for (int i = 0; i < m_; ++i) {
             const int dst        = bitrev_[static_cast<size_t>(i)];
             scratch[2 * dst]     = src[2 * i] * window[2 * i];
@@ -122,6 +128,9 @@ class RealFftPow2 {
                                        int           win_len,
                                        float *       power_out,
                                        double *      scratch) const noexcept {
+        if (!ready()) {
+            return;
+        }
         for (int i = 0; i < m_; ++i) {
             const int dst        = bitrev_[static_cast<size_t>(i)];
             const int e          = 2 * i;

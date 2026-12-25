@@ -109,12 +109,13 @@ inline void compute_magnitude_spectrum_f32(const float * raw_complex,
         return _mm256_castpd_ps(_mm256_permute4x64_pd(_mm256_castps_pd(v), _MM_SHUFFLE(3, 1, 2, 0)));
     };
     auto fast_sqrt_ps = [](__m256 x) noexcept -> __m256 {
+        __m256 nz    = _mm256_cmp_ps(x, _mm256_setzero_ps(), _CMP_GT_OQ);
         __m256 xc    = _mm256_max_ps(x, _mm256_set1_ps(1e-30f));
         __m256 r     = _mm256_rsqrt_ps(xc);
         __m256 half  = _mm256_set1_ps(0.5f);
         __m256 three = _mm256_set1_ps(3.0f);
         r            = _mm256_mul_ps(_mm256_mul_ps(half, r), _mm256_fnmadd_ps(_mm256_mul_ps(xc, r), r, three));
-        return _mm256_mul_ps(xc, r);
+        return _mm256_and_ps(nz, _mm256_mul_ps(xc, r));
     };
     const __m256 vscale    = _mm256_set1_ps(scale);
     const bool   has_scale = (scale != 1.0f);
@@ -159,13 +160,14 @@ inline void compute_magnitude_spectrum_f32(const float * raw_complex,
     const float32x4_t vscale    = vdupq_n_f32(scale);
     const bool        has_scale = (scale != 1.0f);
     for (; i + 3 < n_complex; i += 4) {
-        float32x4x2_t c   = vld2q_f32(raw_complex + 2 * i);
-        float32x4_t   pwr = vmlaq_f32(vmulq_f32(c.val[0], c.val[0]), c.val[1], c.val[1]);
-        pwr               = vmaxq_f32(pwr, vdupq_n_f32(1e-30f));
+        float32x4x2_t c       = vld2q_f32(raw_complex + 2 * i);
+        float32x4_t   pwr_raw = vmlaq_f32(vmulq_f32(c.val[0], c.val[0]), c.val[1], c.val[1]);
+        uint32x4_t    nz      = vcgtq_f32(pwr_raw, vdupq_n_f32(0.0f));
+        float32x4_t   pwr     = vmaxq_f32(pwr_raw, vdupq_n_f32(1e-30f));
         // vrsqrteq_f32 + vrsqrtsq_f32 for reciprocal square root with Newton-Raphson
-        float32x4_t r     = vrsqrteq_f32(pwr);
-        r                 = vmulq_f32(r, vrsqrtsq_f32(vmulq_f32(pwr, r), r));
-        float32x4_t mag   = vmulq_f32(pwr, r);
+        float32x4_t   r       = vrsqrteq_f32(pwr);
+        r                     = vmulq_f32(r, vrsqrtsq_f32(vmulq_f32(pwr, r), r));
+        float32x4_t mag       = vbslq_f32(nz, vmulq_f32(pwr, r), vdupq_n_f32(0.0f));
         if (has_scale) {
             mag = vmulq_f32(mag, vscale);
         }
@@ -275,7 +277,7 @@ inline double compute_filterbank_dot(const float * fb_row,
     (void) disable_simd;
     double sum = 0.0;
     int    k   = k_begin;
-    for (; k < n_freq - 3 && k < k_end; k += 4) {
+    for (; k + 3 < k_end && k + 3 < n_freq; k += 4) {
         sum += static_cast<double>(fb_row[k]) * static_cast<double>(pwr[k]) +
                static_cast<double>(fb_row[k + 1]) * static_cast<double>(pwr[k + 1]) +
                static_cast<double>(fb_row[k + 2]) * static_cast<double>(pwr[k + 2]) +

@@ -475,18 +475,11 @@ ggml_tensor * conv_module(ggml_context * ctx, ggml_tensor * x, const BlockView &
         // GLU: split ne[0] in half, gate * sigmoid(value). The views carry
         // the batch axis (ne[2]) so the split is per-utterance.
         {
-            const int64_t T    = x->ne[1];
-            const int64_t half = x->ne[0] / 2;
-            ggml_tensor * gate = ggml_view_3d(ctx, x, half, T, B, x->nb[1], x->nb[2],
-                                              /*offset=*/0);
-            // sigmoid runs on the whole contiguous tensor and the value half
-            // is viewed out of the result: unary kernels on CUDA require
-            // contiguous input, and a sigmoid on the strided view would make
-            // the scheduler run it on the CPU in every block.
-            ggml_tensor * sig  = ggml_sigmoid(ctx, x);
-            ggml_tensor * value =
-                ggml_view_3d(ctx, sig, half, T, B, sig->nb[1], sig->nb[2], half * ggml_element_size(sig));
-            x = ggml_mul(ctx, gate, value);
+            const int64_t T     = x->ne[1];
+            const int64_t half  = x->ne[0] / 2;
+            ggml_tensor * gate  = ggml_view_3d(ctx, x, half, T, B, x->nb[1], x->nb[2], /*offset=*/0);
+            ggml_tensor * value = ggml_view_3d(ctx, x, half, T, B, x->nb[1], x->nb[2], half * ggml_element_size(x));
+            x                   = ggml_mul(ctx, gate, ggml_sigmoid(ctx, value));
         }
         // x ne = [d_model, T, B]
 

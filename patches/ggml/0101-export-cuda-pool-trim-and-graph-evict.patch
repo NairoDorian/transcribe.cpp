@@ -107,7 +107,7 @@ index 45807f7..38bc31e 100644
  };
  #endif // defined(GGML_USE_VMM)
  
-@@ -3285,6 +3336,51 @@ bool ggml_backend_is_cuda(ggml_backend_t backend) {
+@@ -3285,6 +3336,57 @@ bool ggml_backend_is_cuda(ggml_backend_t backend) {
      return backend != NULL && ggml_guid_matches(backend->guid, ggml_backend_cuda_guid());
  }
  
@@ -145,10 +145,16 @@ index 45807f7..38bc31e 100644
 +    if (backend == nullptr || !ggml_backend_is_cuda(backend) || graph == nullptr || graph->n_nodes <= 0) {
 +        return;
 +    }
++    // Wait for any in-flight CUDA graph capture on another thread before
++    // synchronizing and destroying a captured graph exec (cudaDeviceSynchronize
++    // / cudaGraphExecDestroy during stream capture causes CUDA error 900).
++    std::unique_lock<std::mutex> lock(ggml_cuda_lock);
++    ggml_cuda_lock_cv.wait(lock, []{ return ggml_cuda_lock_counter.load(std::memory_order_relaxed) == 0; });
 +    // Same key ggml_backend_cuda_context::cuda_graph() looks the entry up by.
 +    const void * graph_key = graph->nodes[0];
 +    ggml_backend_cuda_context * cuda_ctx = (ggml_backend_cuda_context *) backend->context;
 +    ggml_cuda_set_device(cuda_ctx->device);
++    CUDA_CHECK(cudaDeviceSynchronize());
 +    cuda_ctx->cuda_graphs.erase(graph_key);
 +#else
 +    GGML_UNUSED(backend);
@@ -159,7 +165,7 @@ index 45807f7..38bc31e 100644
  int ggml_backend_cuda_get_device_count() {
      return ggml_cuda_info().device_count;
  }
-@@ -4290,6 +4386,12 @@ static void * ggml_backend_cuda_reg_get_proc_address(ggml_backend_reg_t reg, con
+@@ -4290,6 +4392,12 @@ static void * ggml_backend_cuda_reg_get_proc_address(ggml_backend_reg_t reg, con
      if (strcmp(name, "ggml_backend_get_features") == 0) {
          return (void *)ggml_backend_cuda_get_features;
      }

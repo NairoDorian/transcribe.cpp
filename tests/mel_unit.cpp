@@ -28,6 +28,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <limits>
 #include <vector>
 
 #ifndef M_PI
@@ -542,6 +543,42 @@ void test_spectrum_simd() {
             CHECK_NEAR(test_pwr_d[i], ref_pwr[i], 1e-5);
         }
     }
+
+    // Zero-bin magnitude must be exact 0.0f in both SIMD and scalar paths.
+    {
+        const std::vector<float> zeros(32, 0.0f);
+        std::vector<float>       mags(16, -1.0f);
+        transcribe::compute_magnitude_spectrum_f32(zeros.data(), mags.data(), 16, 1.0f);
+        for (size_t i = 0; i < 16; ++i) {
+            CHECK(mags[i] == 0.0f);
+        }
+    }
+
+    // compute_filterbank_dot must never read past k_end in either scalar or SIMD path.
+    {
+        const float        nan = std::numeric_limits<float>::quiet_NaN();
+        std::vector<float> fb_nan(16, nan);
+        std::vector<float> pwr_nan(16, nan);
+        std::vector<float> fb_val(16, 100.0f);
+        std::vector<float> pwr_val(16, 100.0f);
+        double             ref = 0.0;
+        for (int k = 0; k < 5; ++k) {
+            fb_nan[k]  = static_cast<float>(k + 1) * 0.25f;
+            pwr_nan[k] = static_cast<float>(k + 2) * 0.5f;
+            fb_val[k]  = fb_nan[k];
+            pwr_val[k] = pwr_nan[k];
+            ref += static_cast<double>(fb_nan[k]) * static_cast<double>(pwr_nan[k]);
+        }
+        for (bool disable_simd : { false, true }) {
+            const double got_nan =
+                transcribe::compute_filterbank_dot(fb_nan.data(), pwr_nan.data(), 0, 5, 16, disable_simd);
+            const double got_val =
+                transcribe::compute_filterbank_dot(fb_val.data(), pwr_val.data(), 0, 5, 16, disable_simd);
+            CHECK(std::isfinite(got_nan));
+            CHECK_NEAR(got_nan, ref, 1e-12);
+            CHECK_NEAR(got_val, ref, 1e-12);
+        }
+    }
 }
 
 // #252: the frontend emits floor(n / hop) + 1 frames, NeMo counts
@@ -676,7 +713,45 @@ void test_sentence_mean() {
     CHECK(raw_spread > 80.0);
 }
 
+void test_non_pow2_pad_mode_none() {
+    transcribe::MelConfig cfg = speechbrain_config();
+    cfg.pad_mode              = "none";
+    cfg.normalize             = "none";
+    cfg.window_type           = "hann_periodic";
+    transcribe::MelFrontend mf(cfg);
+
+    std::vector<float> zeros(400, 0.0f);
+    std::vector<float> impulse(400, 0.0f);
+    impulse[250] = 1.0f;
+
+    std::vector<float> out_zero;
+    std::vector<float> out_imp;
+    int                m0 = 0, f0 = 0, m1 = 0, f1 = 0;
+    CHECK(mf.compute(zeros.data(), zeros.size(), out_zero, m0, f0, 1) == TRANSCRIBE_OK);
+    CHECK(mf.compute(impulse.data(), impulse.size(), out_imp, m1, f1, 1) == TRANSCRIBE_OK);
+    CHECK(m0 == 60 && f0 == 1);
+    CHECK(m1 == 60 && f1 == 1);
+    bool differs = false;
+    for (size_t i = 0; i < out_imp.size() && i < out_zero.size(); ++i) {
+        if (out_imp[i] > out_zero[i] + 1.0f) {
+            differs = true;
+            break;
+        }
+    }
+    CHECK(differs);
+}
+
 void test_real_fft_pow2() {
+    {
+        transcribe::RealFftPow2 empty;
+        transcribe::RealFftPow2 bad(300);
+        CHECK(!empty.ready());
+        CHECK(!bad.ready());
+        empty.power_spectrum_f32(nullptr, nullptr, nullptr);
+        empty.windowed_power_spectrum_f32(nullptr, nullptr, nullptr, nullptr);
+        empty.padded_f32_power_spectrum_f32(nullptr, 0, nullptr, nullptr);
+        bad.power_spectrum_f32(nullptr, nullptr, nullptr);
+    }
     for (int n : { 64, 256, 512, 1024 }) {
         transcribe::RealFftPow2 fft(n);
         CHECK(fft.ready() && fft.size() == n);
@@ -733,6 +808,12 @@ void test_kaldi_fbank_accuracy() {
     const int          t2 = fe.compute(pcm.data(), pcm.size(), out2);
     CHECK(t1 > 0 && t1 == t2);
     CHECK(out1 == out2);
+    std::vector<float> out_1t;
+    std::vector<float> out_4t;
+    const int          t_1t = fe.compute(pcm.data(), pcm.size(), out_1t, 1);
+    const int          t_4t = fe.compute(pcm.data(), pcm.size(), out_4t, 4);
+    CHECK(t_1t == t1 && t_4t == t1);
+    CHECK(out_1t == out_4t);
     for (float v : out1) {
         CHECK(std::isfinite(v));
     }
@@ -751,6 +832,7 @@ int main() {
     test_drop_nemo_padding_frame();
     test_hamming_window();
     test_sentence_mean();
+    test_non_pow2_pad_mode_none();
     test_real_fft_pow2();
     test_kaldi_fbank_accuracy();
 

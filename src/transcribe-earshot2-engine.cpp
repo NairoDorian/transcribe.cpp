@@ -20,6 +20,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <barrier>
 #include <cstdint>
 #include <cstring>
@@ -684,8 +685,9 @@ void v2_score_frames(const float * samples, int64_t n_samples, int n_threads, fl
 
     // Launch the worker team ONCE across all 4096-frame blocks (reusing threads
     // and std::barrier instead of spawning/joining per block).
-    std::barrier<> phase(workers);
-    const auto     sync = [&phase, workers] {
+    std::barrier<>    phase(workers);
+    std::atomic<bool> aborted{ false };
+    const auto        sync = [&phase, workers] {
         if (workers > 1) {
             phase.arrive_and_wait();
         }
@@ -701,10 +703,13 @@ void v2_score_frames(const float * samples, int64_t n_samples, int n_threads, fl
             int64_t       b     = 0;
             int64_t       e     = 0;
             share(count, tid, b, e);
-            if (b < e) {
+            if (b < e && !aborted.load(std::memory_order_acquire)) {
                 k.drive_slice(w, samples, block + b, block + e, drive.data() + b);
             }
             sync();
+            if (aborted.load(std::memory_order_acquire)) {
+                return;
+            }
             if (tid == 0) {
                 k.scan(drive.data(), count, w.rnn1.u.data(), w.rnn1.rate.data(), state1, h1.data());
             }
@@ -726,7 +731,8 @@ void v2_score_frames(const float * samples, int64_t n_samples, int n_threads, fl
         }
     };
 
-    const auto release_missing = [&phase](int n_missing) {
+    const auto release_missing = [&phase, &aborted](int n_missing) {
+        aborted.store(true, std::memory_order_release);
         for (int i = 0; i < n_missing; ++i) {
             phase.arrive_and_drop();
         }

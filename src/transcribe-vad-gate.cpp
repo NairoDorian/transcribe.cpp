@@ -304,6 +304,8 @@ transcribe_status transcribe_vad_gate_init(const transcribe_vad_gate_params * pa
         return TRANSCRIBE_OK;
     } catch (const std::bad_alloc &) {
         return TRANSCRIBE_ERR_OOM;
+    } catch (...) {
+        return TRANSCRIBE_ERR_BACKEND;
     }
 }
 
@@ -380,6 +382,8 @@ transcribe_status transcribe_vad_gate_feed(transcribe_vad_gate *        gate,
         }
     } catch (const std::bad_alloc &) {
         return TRANSCRIBE_ERR_OOM;
+    } catch (...) {
+        return TRANSCRIBE_ERR_BACKEND;
     }
     gate->fill(update);
     return TRANSCRIBE_OK;
@@ -405,6 +409,8 @@ transcribe_status transcribe_vad_gate_finish(transcribe_vad_gate * gate, transcr
         }
     } catch (const std::bad_alloc &) {
         return TRANSCRIBE_ERR_OOM;
+    } catch (...) {
+        return TRANSCRIBE_ERR_BACKEND;
     }
     gate->fill(update);
     return TRANSCRIBE_OK;

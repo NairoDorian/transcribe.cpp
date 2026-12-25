@@ -900,29 +900,37 @@ transcribe_status MelFrontend::compute(const float *        pcm,
     std::vector<double> padded;
 
     if (!n_fft_is_pow2) {
-        // FP32 path: pre-emphasis (or copy) directly into the middle of
-        // padded_f32, then reflect/zero-pad in place.
-        padded_f32.resize(n_samples + 2 * static_cast<size_t>(pad));
-        if (cfg_.pre_emphasis != 0.0f) {
-            const float alpha = cfg_.pre_emphasis;
-            padded_f32[pad]   = pcm[0];
-            for (size_t i = 1; i < n_samples; ++i) {
-                padded_f32[pad + i] = pcm[i] - alpha * pcm[i - 1];
-            }
+        // FP32 path: pre-emphasis (or copy) directly into padded_f32, then
+        // reflect/zero-pad in place when padding is enabled.
+        const size_t dst_off = no_pad ? 0 : static_cast<size_t>(pad);
+        if (no_pad) {
+            const size_t tail = (n_fft > win) ? static_cast<size_t>(n_fft - win) : 0;
+            padded_f32.resize(n_samples + tail, 0.0f);
         } else {
-            std::memcpy(padded_f32.data() + pad, pcm, n_samples * sizeof(float));
+            padded_f32.resize(n_samples + 2 * static_cast<size_t>(pad));
         }
-        if (use_reflect) {
-            for (int i = 0; i < pad; ++i) {
-                padded_f32[i] = padded_f32[2 * pad - i];
-            }
-            for (int i = 0; i < pad; ++i) {
-                padded_f32[static_cast<size_t>(pad) + n_samples + i] =
-                    padded_f32[static_cast<size_t>(pad) + n_samples - 2 - i];
+        if (cfg_.pre_emphasis != 0.0f) {
+            const float alpha   = cfg_.pre_emphasis;
+            padded_f32[dst_off] = pcm[0];
+            for (size_t i = 1; i < n_samples; ++i) {
+                padded_f32[dst_off + i] = pcm[i] - alpha * pcm[i - 1];
             }
         } else {
-            std::memset(padded_f32.data(), 0, static_cast<size_t>(pad) * sizeof(float));
-            std::memset(padded_f32.data() + pad + n_samples, 0, static_cast<size_t>(pad) * sizeof(float));
+            std::memcpy(padded_f32.data() + dst_off, pcm, n_samples * sizeof(float));
+        }
+        if (!no_pad) {
+            if (use_reflect) {
+                for (int i = 0; i < pad; ++i) {
+                    padded_f32[static_cast<size_t>(i)] = padded_f32[static_cast<size_t>(2 * pad - i)];
+                }
+                for (int i = 0; i < pad; ++i) {
+                    padded_f32[dst_off + n_samples + static_cast<size_t>(i)] =
+                        padded_f32[dst_off + n_samples - 2 - static_cast<size_t>(i)];
+                }
+            } else {
+                std::memset(padded_f32.data(), 0, static_cast<size_t>(pad) * sizeof(float));
+                std::memset(padded_f32.data() + dst_off + n_samples, 0, static_cast<size_t>(pad) * sizeof(float));
+            }
         }
     } else {
         // FP64 path (Parakeet, Cohere): pre-emphasis directly into padded

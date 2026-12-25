@@ -127,6 +127,8 @@ transcribe_status transcribe_denoise_init(const transcribe_denoise_params * para
         return TRANSCRIBE_OK;
     } catch (const std::bad_alloc &) {
         return TRANSCRIBE_ERR_OOM;
+    } catch (...) {
+        return TRANSCRIBE_ERR_BACKEND;
     }
 }
 

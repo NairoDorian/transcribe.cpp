@@ -61,7 +61,7 @@ class KaldiFbankFrontend {
     // Output is row-major [T_lfr, d_input] stored in `out_features`.
     // Returns the number of LFR frames; 0 if the input is too short to
     // produce any LFR output (which means the model cannot run on it).
-    int compute(const float * pcm, size_t n_samples, std::vector<float> & out_features) const;
+    int compute(const float * pcm, size_t n_samples, std::vector<float> & out_features, int n_threads = 0) const;
 
     int d_input() const { return params_.d_input; }
 

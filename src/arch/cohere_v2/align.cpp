@@ -14,6 +14,8 @@
 
 #include "align.h"
 
+#include "transcribe-batch-util.h"
+
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
@@ -21,7 +23,6 @@
 #include <cstring>
 #include <limits>
 #include <string>
-#include <thread>
 #include <utility>
 #include <vector>
 
@@ -672,17 +673,14 @@ AlignOutput align_row(const std::vector<CtcWord> & words,
     if (n_workers <= 1) {
         compute_stats(0, n_frames);
     } else {
-        const int                step = (n_frames + n_workers - 1) / n_workers;
-        std::vector<std::thread> pool;
-        pool.reserve(static_cast<size_t>(n_workers - 1));
-        for (int first = step; first < n_frames; first += step) {
-            const int last = std::min(n_frames, first + step);
-            pool.emplace_back([&compute_stats, first, last] { compute_stats(first, last); });
-        }
-        compute_stats(0, std::min(n_frames, step));
-        for (auto & th : pool) {
-            th.join();
-        }
+        const int step = (n_frames + n_workers - 1) / n_workers;
+        transcribe::run_on_threads(n_workers, [&](int tid) {
+            const int first = tid * step;
+            const int last  = std::min(n_frames, first + step);
+            if (first < last) {
+                compute_stats(first, last);
+            }
+        });
     }
     auto logp = [&](int t, int c) -> float {
         return log_softmax_value(ctc_logits[static_cast<size_t>(t) * n_classes + c], stats[t]);

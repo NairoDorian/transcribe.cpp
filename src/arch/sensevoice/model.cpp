@@ -508,8 +508,8 @@ transcribe_status run(transcribe_session *          session,
 
     // ---------- Frontend (host-side) ----------------------------------
     const int64_t t_mel_start = ggml_time_us();
-    const int     T_lfr       = cm->frontend->compute(pcm, static_cast<size_t>(n_samples), cc->frontend_buf);
-    cc->t_mel_us              = ggml_time_us() - t_mel_start;
+    const int     T_lfr = cm->frontend->compute(pcm, static_cast<size_t>(n_samples), cc->frontend_buf, cc->n_threads);
+    cc->t_mel_us        = ggml_time_us() - t_mel_start;
 
     if (T_lfr <= 0) {
         log_msg(TRANSCRIBE_LOG_LEVEL_ERROR,
@@ -943,7 +943,7 @@ transcribe_status run_batch(transcribe_session *          session,
         if (pcm[i] == nullptr || n_samples[i] <= 0) {
             return false;
         }
-        const int t = cm->frontend->compute(pcm[i], static_cast<size_t>(n_samples[i]), feats[i]);
+        const int t = cm->frontend->compute(pcm[i], static_cast<size_t>(n_samples[i]), feats[i], /*n_threads=*/1);
         if (t <= 0) {
             return false;
         }

@@ -5,6 +5,28 @@ the commits that carry the detail; `git show <sha>` has the measurements. Most
 upstream merges are not listed (`git log --merges upstream/main..HEAD`); the
 ones listed carry fork-side merge decisions. Overview: [README.md](README.md).
 
+## 2026-12-30 — TinyASR, a lock refresh
+
+Status: written, **not built, not tested, not measured** at the time of this
+entry. Upstream has nothing newer than `fcdf11ce` (0.6.0, merged 2026-12-08),
+and ggml nothing newer than 1.3.0.
+
+- **TinyASR** (`src/arch/tinyasr/`), from upstream pull request 351 with its
+  author's authorship (`fa6c2fa0`, `a8c2f522`): Telegram's 38 packs, CPU only.
+  Its review (`82f87098`) bounded what a model file may declare (sizes that
+  overflowed, reached a ggml abort, or allocated gigabytes), and made the
+  Zapformer stream keep a window instead of all its audio.
+- **Added to it:** repacked encoder weights and position tables computed once
+  (`c6437c59`); token, word and segment times, the end-of-turn head as a TURN
+  role, vocabulary boosting, and offline audio over 35 s in pieces
+  (`36e01a79`). [../models/tinyasr.md](../models/tinyasr.md) says how to use it.
+- **Kaldi front end:** `KaldiFbankParams::lhotse` adds Lhotse's reflected
+  framing, Povey window and mel slopes. SenseVoice and Fun-ASR-Nano keep theirs.
+- **Vocabulary:** Parakeet's term tokenization is now
+  `prompting::boost_phrases`, shared (`48be273c`).
+- **Dependencies:** Rust, npm (`koffi` 3.6.0) and Python locks (`df9bbab1`),
+  27 of the 28 reference environments that can be locked (`cb5e3282`).
+
 ## 2026-12-26 — fork audit bug fixes and regression tests
 
 - **CUDA graph eviction locking (`ggml/src/ggml-cuda/ggml-cuda.cu`, patch `0101`):**

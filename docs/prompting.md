@@ -21,6 +21,7 @@ Probe `transcribe_model_supports()` for the matching feature bit.
 | Fun-ASR-Nano | yes | | | |
 | MOSS-Transcribe-Diarize | yes | | | |
 | Parakeet (TDT and RNN-T heads) | yes | | | |
+| TinyASR | yes | | | |
 
 Per-model formats and restrictions are in each model doc's **Prompting:**
 note under [`models/`](models/).
@@ -44,6 +45,10 @@ reported token confidences stay the model's own, and with no terms decoding is
 bit-exact. Terms with characters the tokenizer cannot write are skipped with a
 WARN. Offline runs and batches take terms; streaming ignores them with a WARN,
 and CTC heads do not take them yet.
+
+TinyASR uses the same boosting, offline and in streams, with the terms written
+in the pieces of the session's language. Its bonus is Parakeet's 3.0, not
+tuned for it.
 
 ## Limits
 

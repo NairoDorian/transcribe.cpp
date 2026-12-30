@@ -85,6 +85,7 @@ C/C++ speech-to-text inference library. Runs diverse STT model families via [GGU
 | --- | --- | --- | --- |
 | SAVA | `sava` | end-of-turn detection, streaming | [docs/models/sava.md](docs/models/sava.md) |
 | Smart Turn v3.2 | `smart-turn-v3.2` | end-of-turn detection | [docs/models/smart-turn-v3.2.md](docs/models/smart-turn-v3.2.md) |
+| TinyASR | `tinyasr-<pack>`: 38 packs, 75 languages (convert them yourself; none is published) | streaming, word timestamps, end of turn (`en-es-it-pt`, `en-ru-uk`), CPU only | [docs/models/tinyasr.md](docs/models/tinyasr.md) |
 <!-- /catalog -->
 
 Per-variant model cards live under [`docs/models/`](docs/models/).

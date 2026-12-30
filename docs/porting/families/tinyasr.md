@@ -1,5 +1,9 @@
 # TinyASR
 
+This is the note of handy-computer/transcribe.cpp pull request 351, as its
+author wrote it: the validation it reports ran on their machine and their tree.
+What the fork changed since is listed at the end, and has to be validated anew.
+
 Status: Stage 4 complete — F32 validated for all 38 ASR packs across both
 architectures (Zipformer v9a and Zapformer v10): 137/137 manifest cases
 within finalized tolerances with exact transcripts against the pinned HF
@@ -47,8 +51,9 @@ published.
     `nl-sv-no-da-is-af`, `tg`, `th-lo`, `tk`, `tt-ba`, `vi`, `yue`. All 26
     have a TDT duration head and `lang_dec`, no LSTM, and `chunk=16`.
 - License: HF repository (`train/` code + checkpoints/weights) is Apache-2.0.
-  The separate GPL-3.0 [dkaraush/tinyasr](https://github.com/dkaraush/tinyasr)
-  runtime is **not** used as a code reference. The porting work adapts the
+  The separate [dkaraush/tinyasr](https://github.com/dkaraush/tinyasr) runtime
+  was GPL-3.0 until `ded454fb88` (2026-12-29) and is Apache-2.0 since; the port
+  did not use it, and this fork's end-of-turn head follows it as of `c2e03f26`. The porting work adapts the
   Apache-2.0 HF `train/` PyTorch modules and the in-repo PR #350 en-ru-uk
   Zipformer slice with credit (below).
 
@@ -311,8 +316,8 @@ decision, `Status` is the observed Stage 4 outcome.
 | Streaming | Cached first pass, both architectures | `validate.py all` streaming cases (38 cases, one per variant, manifest `dump_args: ["--streaming"]` + `cpp_args: ["--stream-chunk-ms", "80"]`); CLI `--stream-chunk-ms 80` | Exact streaming reference text and cache probes | MUST PASS | **PASS** — 38/38 streaming cases exact transcripts and tensor suites; Zipformer `stream.{0,1}.{embed_cache,key,final}` and Zapformer `stream.{0,1}.{key,final}` within finalized tolerances (evidence: local integration logs, not committed; Zapformer sliding-window semantics in `forward-map-zapformer.md` §4). |
 | Batch (offline) | Multiple workers/items | `uv run scripts/batch_parity.py --model models/<variant>/<variant>-F32.gguf --list <wav-list.txt> --batch-sizes 2,4 --backend cpu` | Byte-identical transcripts and stable CPU encoder outputs | MUST PASS | **PASS** — `tinyasr-en-es-it-pt` (Zipformer RNN-T) and `tinyasr-nl-sv-no-da-is-af` (Zapformer), F32, 4 varied FLEURS clips each: batch sizes 2 and 4 byte-identical to serial (`PARITY OK`); `enc.final` single-shot vs batch `enc.final.b{0..3}` bit-exact on all 4 clips for both models (local validation artifacts, not committed). `run_batch()` uses independent graphs (≤2 parallel workers) with a serial fallback. |
 | Language hint mapping | Row selection + lang_embed/lang_dec | `validate.py all` manifests with explicit tags and CLI spot checks (`--language zh`, `ar-EG`, `uz-Cyrl`, `ja-Kana`, `hy`, etc.) | Correct row mask/transcript per hint; default row 0 | MUST PASS | **PASS** — 98 explicit full-context cases cover every configured language row except `si`/`sq` (no FLEURS configs; 92 distinct explicit tags), including script/regional rows (`ja-Hira`/`ja-Kana`, `zh-Hans`/`zh-Hant`, `hi-Deva`/`mr-Deva`, `sr_latn`, Arabic regional rows, `uz-Latn`/`uz-Cyrl`/`uz-Latin-Russian`); CLI spot checks verify base aliases (e.g. `zh`, `hy`, `no`, `ar-EG`, `uz-Cyrl`) resolve to the first matching row; exact transcripts/tensors in local integration logs; catalogue in local reference transcripts (not committed). |
-| Timestamps | Token/word timing from TDT durations | — | Deferred; durations decoded internally but not exposed/validated | OUT OF SCOPE — deferred to stretch after core v1; would need timestamp output implemented and validated | ACCEPTED GAP — TDT duration logits drive frame advancement internally, but capabilities expose `timestamps=false`/`word_timestamps=false`; no timestamp output is produced or validated. |
-| EOU head | End-of-utterance head (`en-ru-uk`, `en-es-it-pt`) | — | Deferred; optional `eou_head` weights not loaded in v1 | OUT OF SCOPE — deferred until validated; needs optional head loading/validation | ACCEPTED GAP — optional `eou_head.dequantized.safetensors` files are present upstream for these two packs but are not loaded or validated in v1. |
+| Timestamps | Token, word, segment | `transcribe_tinyasr_e2e_smoke` (`check_words`) | Words cover the text in order, on a monotonic clock | Fork addition | NOT YET RUN: 40 ms encoder frames plus TDT durations (one frame for RNN-T packs) |
+| EOU head | `transcribe_turn_run` (`en-ru-uk`, `en-es-it-pt`) | `transcribe_tinyasr_e2e_smoke` | A finished sentence scores above the same one cut in the middle | Fork addition | NOT YET RUN: follows the makers' `Head::prob`; compare with their runtime |
 | `tinylid` | Spoken language identification | — | Separate LANGID role/family deliverable | OUT OF SCOPE — separate model, see [docs/langid.md](../../langid.md) | SKIP — not exposed by this ASR runtime; separate LANGID role/model deliverable. |
 | `tinypar` | Paragraph segmentation | — | Separate paragraph model deliverable | OUT OF SCOPE — separate model | SKIP — not exposed by this ASR runtime; separate paragraph model deliverable. |
 | Translation / diarization / language detection | — | — | Not supported by ASR packs | OUT OF SCOPE — capability absent | SKIP — not exposed by runtime; model capability flags are false and the loader rejects translate/language-detect/diarization capabilities. |
@@ -399,3 +404,18 @@ publication benchmarks/ship docs remain future work.
   documented, accepted gaps. Gate B was re-run after active-vocab
   reconciliation: 38 PASS / 0 WARN / 0 FAIL. Raw logs are local validation
   artifacts (not committed).
+
+## In this fork
+
+- 58 of the 60 FLEURS clips are left out; `en-es-it-pt` and `fr-de` can be
+  validated whole, `en-ru-uk` except `uk`, the rest once their clips are saved
+  under the names in `samples/README.md`.
+- The log-mel front end is the fork's threaded one (window and pre-emphasis in
+  one pass, half-size FFT), so `enc.mel.in` may differ from the upstream port in
+  the last bits.
+- Geometry limits in the loader, a bounded Zapformer stream, repacked encoder
+  weights, tables computed once: see `docs/fork/changelog.md`.
+- Word times, the end-of-turn head, vocabulary boosting, and pieces for audio
+  over 35 s: see [../../models/tinyasr.md](../../models/tinyasr.md).
+- `TRANSCRIBE_NO_CPU_REPACK=1` gives the plain kernels when comparing a
+  quantized model; F32 never uses repacked ones.

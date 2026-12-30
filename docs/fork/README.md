@@ -115,6 +115,10 @@ Contracts: [../vad.md](../vad.md) and
   what they add, thanks to encoder-prefix, mel and KV-cache continuation. See
   [../porting/families/confucius4_r2t2.md](../porting/families/confucius4_r2t2.md).
 
+- **TinyASR**: Telegram's 38 small streaming packs, from upstream pull request
+  351, with word times, end of turn, vocabulary and long audio added
+  ([../models/tinyasr.md](../models/tinyasr.md)). CPU only.
+
 ### Language allowlist
 
 `transcribe_run_params::allowed_languages` names "the languages I speak".

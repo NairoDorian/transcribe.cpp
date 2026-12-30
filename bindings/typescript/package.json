@@ -35,7 +35,7 @@
     "prepublishOnly": "npm run build"
   },
   "dependencies": {
-    "koffi": "^3.5.1"
+    "koffi": "^3.6.0"
   },
   "optionalDependencies": {
     "@transcribe-cpp/darwin-arm64-metal": "0.6.0",
@@ -49,6 +49,6 @@
     "typescript": "7.2.0-dev.20261217.1"
   },
   "allowScripts": {
-    "koffi@3.5.1": true
+    "koffi@3.6.0": true
   }
 }

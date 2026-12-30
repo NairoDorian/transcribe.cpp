@@ -99,7 +99,11 @@ void check_stream(transcribe_session * session, const std::vector<float> & audio
     transcribe_run_params params;
     transcribe_run_params_init(&params);
     params.language = "ru";
-    CHECK(transcribe_stream_begin(session, &params, nullptr) == TRANSCRIBE_OK);
+    // The expected text is the reference's, which hears the leading silence.
+    transcribe_stream_params stream;
+    transcribe_stream_params_init(&stream);
+    stream.enable_vad = false;
+    CHECK(transcribe_stream_begin(session, &params, &stream) == TRANSCRIBE_OK);
     transcribe_stream_update update;
     transcribe_stream_update_init(&update);
     std::string partial;

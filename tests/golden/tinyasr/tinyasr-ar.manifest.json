@@ -1,4 +1,7 @@
 {
+  "cpp_env": {
+    "TRANSCRIBE_DISABLE_ACTIVITY_GATE": "1"
+  },
   "schema": "transcribe-golden-manifest-v1",
   "family": "tinyasr",
   "variant": "tinyasr-ar",

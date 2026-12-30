@@ -413,6 +413,9 @@ publication benchmarks/ship docs remain future work.
 - The log-mel front end is the fork's threaded one (window and pre-emphasis in
   one pass, half-size FFT), so `enc.mel.in` may differ from the upstream port in
   the last bits.
+- The fork's streams skip silence the model holds nothing for, so a stream that
+  opens in silence starts later than the reference's. The manifests turn that
+  off (`TRANSCRIBE_DISABLE_ACTIVITY_GATE=1`); so must a comparison by hand.
 - Geometry limits in the loader, a bounded Zapformer stream, repacked encoder
   weights, tables computed once: see `docs/fork/changelog.md`.
 - Word times, the end-of-turn head, vocabulary boosting, and pieces for audio

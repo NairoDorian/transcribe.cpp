@@ -56,6 +56,7 @@ int main() {
     const Table tinyasr_f32[] = {
         { "lang_embed.weight",                     192  },
         { "lang_dec.weight",                       512  },
+        { "eou_head.e.0.weight",                   512  },
         { "encoder_embed.out_norm.log_scale",      1    },
         { "enc.0.0.sa.rel_pos.weight",             128  },
         { "enc.2.proj.weight",                     1024 },

@@ -222,7 +222,7 @@ def reference_dtype_for(
     # TinyASR (Zipformer v9a / Zapformer v10): mirrors the arch-scoped
     # F32/conv rules in policy.cpp::resolve_target_type. Names are unique
     # to tinyasr; at F32 reference this is a no-op.
-    if name in ("lang_embed.weight", "lang_dec.weight"):
+    if name in ("lang_embed.weight", "lang_dec.weight") or name.startswith("eou_head."):
         return GGMLQuantizationType.F32
     # TinyASR encoder names are enc.<stack>.<layer>.*, enc.out_norm.* and
     # enc.downsample_output.*; other families use enc.blocks / enc.stages /

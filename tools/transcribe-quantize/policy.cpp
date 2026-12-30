@@ -402,7 +402,7 @@ ggml_type resolve_target_type(const Preset & preset, const std::string & name, i
         // scalar/vector gates and scales, biases and LSTM gate vectors stay
         // F32. PyTorch's LSTM matrices end "_l0", not ".weight", so exempt
         // them from the non-.weight rule and let them quantize as Linear.
-        if (name == "lang_embed.weight" || name == "lang_dec.weight" ||
+        if (name == "lang_embed.weight" || name == "lang_dec.weight" || starts_with(name, "eou_head.") ||
             (starts_with(name, "enc.") && ends_with(name, ".sa.rel_pos.weight")) ||
             (starts_with(name, "enc.") && ends_with(name, ".proj.weight")) ||
             (!ends_with(name, ".weight") && name != "decoder.lstm.weight_ih_l0" &&

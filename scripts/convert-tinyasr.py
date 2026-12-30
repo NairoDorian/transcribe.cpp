@@ -79,6 +79,23 @@ STACK_KEYS = (
     "cnn_module_kernel",
 )
 
+# End-of-turn head, a separate file beside the checkpoint of two packs. The
+# makers' manifest does not list it: its shapes are checked instead of a hash.
+EOU_HEAD_FILE = "eou_head.dequantized.safetensors"
+EOU_HEAD_SHAPES = {
+    "eou_head.pos": (50, 192),
+    "eou_head.att.weight": (1, 192),
+    "eou_head.att.bias": (1,),
+    "eou_head.e.0.weight": (192, 512),
+    "eou_head.e.0.bias": (192,),
+    "eou_head.d.0.weight": (96, 512),
+    "eou_head.d.0.bias": (96,),
+    "eou_head.out.0.weight": (192, 480),
+    "eou_head.out.0.bias": (192,),
+    "eou_head.out.2.weight": (1, 192),
+    "eou_head.out.2.bias": (1,),
+}
+
 SCALAR = "scalar"  # source tensor may be 0-d () or 1-element (1,)
 
 # ---------------------------------------------------------------------------
@@ -927,6 +944,24 @@ def load_pack_inputs(
     return config, header, tokens, weight_path, meta, own
 
 
+def load_eou_head(pack: str, weight_path: Path, remote_repo: str | None) -> dict[str, np.ndarray]:
+    """The pack's end-of-turn head, or {} when the pack has none."""
+    path = weight_path.parent / EOU_HEAD_FILE
+    if not path.is_file() and remote_repo is not None:
+        rel = f"checkpoints/float32/{pack}/{EOU_HEAD_FILE}"
+        path = Path(download_snapshot(remote_repo, REVISION, allow_patterns=[rel])) / rel
+    if not path.is_file():
+        return {}
+    with safe_open(str(path), framework="numpy") as f:
+        head = {key: f.get_tensor(key) for key in f.keys()}
+    got = {key: value.shape for key, value in head.items()}
+    if got != EOU_HEAD_SHAPES:
+        raise ValueError(f"{path}: unexpected end-of-turn head {got}")
+    if any(v.dtype != np.float32 or not np.isfinite(v).all() for v in head.values()):
+        raise ValueError(f"{path}: end-of-turn head is not finite F32")
+    return head
+
+
 def convert_pack(
     pack: str,
     *,
@@ -944,6 +979,8 @@ def convert_pack(
     )
     entry = source_meta["entry"]
     plan = validate_pack(pack, entry, config, tokens_all, header, weight_path, own)
+    eou_head = load_eou_head(pack, weight_path, remote_repo) if plan["arch"] == "zipformer" else {}
+    plan["flags"]["has_eou_head"] = bool(eou_head)
 
     output = (
         outfile_override.expanduser()
@@ -990,6 +1027,10 @@ def convert_pack(
             count += 1
         if count != len(plan["mapping"]):
             raise ValueError(f"wrote {count} tensors, expected {len(plan['mapping'])}")
+        for name, arr in sorted(eou_head.items()):
+            data, raw_dtype = encode_for_gguf(arr, GGMLQuantizationType.F32)
+            writer.add_tensor(name, data, raw_dtype=raw_dtype)
+            count += 1
         writer.write_header_to_file()
         writer.write_kv_data_to_file()
         writer.write_tensors_to_file()

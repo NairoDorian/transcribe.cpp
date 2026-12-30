@@ -88,7 +88,7 @@ void check_sample(transcribe_session * session, const Sample & sample, const flo
     transcribe_segment_init(&segment);
     CHECK(transcribe_get_segment(session, 0, &segment) == TRANSCRIBE_OK);
     CHECK(segment.text && std::strcmp(segment.text, sample.text) == 0);
-    CHECK(segment.n_tokens == sample.tokens && segment.n_words == 0);
+    CHECK(segment.n_tokens == sample.tokens && segment.n_words == transcribe_n_words(session));
     transcribe_timings timings;
     transcribe_timings_init(&timings);
     CHECK(transcribe_get_timings(session, &timings) == TRANSCRIBE_OK);

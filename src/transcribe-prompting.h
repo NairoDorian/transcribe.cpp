@@ -36,6 +36,23 @@ std::string join(const std::vector<std::string> & terms, const char * sep);
 // `s` without leading / trailing whitespace (std::isspace).
 std::string strip(const std::string & s);
 
+// Logit bonus per matched vocabulary token after a term's first, in
+// natural-log units. The lowest value that kept the term-recall gains while
+// leaving transcripts of unrelated speech unchanged; see docs/prompting.md.
+constexpr float k_vocabulary_boost = 3.0f;
+
+// `terms` as PhraseBoost phrases over the pieces with ids in [lo, hi) (hi < 0 =
+// whole vocab). They are tokenized as a SentencePiece model writes them, with
+// the word boundary marker, so a term matches only from the start of a word;
+// each also matches with its first letter's case flipped. A term with
+// characters the pieces cannot write is skipped with a warning. Empty when the
+// tokenizer cannot encode at all. `tag` prefixes the log lines.
+std::vector<std::vector<int32_t>> boost_phrases(const Tokenizer &                tok,
+                                                const std::vector<std::string> & terms,
+                                                int                              lo,
+                                                int                              hi,
+                                                const char *                     tag);
+
 // Returns INVALID_ARG when `text` contains a literal of one of the
 // tokenizer's control tokens (e.g. "<|im_end|>", "[INST]"): the upstream
 // tokenizers would encode it as a control id, ours never do. `what` names

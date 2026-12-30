@@ -995,34 +995,8 @@ static double parakeet_ms_per_enc_frame(const ParakeetHParams & hp) {
            static_cast<double>(hp.fe_sample_rate);
 }
 
-// Logit bonus per matched vocabulary token after a term's first, in
-// natural-log units. The lowest value that kept the term-recall gains while
-// leaving transcripts of unrelated speech unchanged; see docs/prompting.md.
-constexpr float kVocabularyBoost = 3.0f;
-
-// `term` with the case of its first letter flipped ("Postgres" ->
-// "postgres"), or "" when it does not start with an ASCII letter. Sentence
-// position decides that letter's case in the transcript, not the term list.
-static std::string flip_first_letter(const std::string & term) {
-    std::string out = transcribe::prompting::strip(term);
-    if (out.empty()) {
-        return "";
-    }
-    const char c = out[0];
-    if (c >= 'a' && c <= 'z') {
-        out[0] = static_cast<char>(c - 'a' + 'A');
-    } else if (c >= 'A' && c <= 'Z') {
-        out[0] = static_cast<char>(c - 'A' + 'a');
-    } else {
-        return "";
-    }
-    return out;
-}
-
 // The phrase-boost automaton for this run's vocabulary, or nullptr when the
-// run has none. Terms are tokenized as the model writes them (with the word
-// boundary marker), so a term matches only from the start of a word. Each
-// term also matches with its first letter's case flipped.
+// run has none (see prompting::boost_phrases).
 static const transcribe::PhraseBoost * vocabulary_boost(ParakeetSession *             pc,
                                                         const ParakeetModel *         pm,
                                                         const transcribe_run_params * params) {
@@ -1031,40 +1005,8 @@ static const transcribe::PhraseBoost * vocabulary_boost(ParakeetSession *       
         return nullptr;
     }
     if (terms != pc->boost_terms || pc->boost.empty()) {
-        std::vector<std::vector<int32_t>> phrases;
-        for (const std::string & term : terms) {
-            std::vector<int32_t> ids;
-            if (pm->tok.encode_sentencepiece_bpe(term, ids, 0, -1, /*remove_extra_whitespaces=*/true) !=
-                TRANSCRIBE_OK) {
-                log_msg(TRANSCRIBE_LOG_LEVEL_WARN,
-                        "parakeet: this tokenizer cannot encode vocabulary terms; ignoring them");
-                return nullptr;
-            }
-            bool unknown = false;
-            for (const int32_t id : ids) {
-                unknown = unknown || pm->tok.is_unknown(id);
-            }
-            if (unknown) {
-                log_msg(TRANSCRIBE_LOG_LEVEL_WARN,
-                        "parakeet: vocabulary term '%s' has characters the model cannot write; skipped", term.c_str());
-                continue;
-            }
-            phrases.push_back(std::move(ids));
-
-            const std::string flipped = flip_first_letter(term);
-            if (!flipped.empty() &&
-                pm->tok.encode_sentencepiece_bpe(flipped, ids, 0, -1,
-                                                 /*remove_extra_whitespaces=*/true) == TRANSCRIBE_OK) {
-                bool flipped_unknown = false;
-                for (const int32_t id : ids) {
-                    flipped_unknown = flipped_unknown || pm->tok.is_unknown(id);
-                }
-                if (!flipped_unknown) {
-                    phrases.push_back(std::move(ids));
-                }
-            }
-        }
-        pc->boost.build(phrases, kVocabularyBoost);
+        pc->boost.build(transcribe::prompting::boost_phrases(pm->tok, terms, 0, -1, "parakeet"),
+                        transcribe::prompting::k_vocabulary_boost);
         pc->boost_terms = std::move(terms);
     }
     return pc->boost.empty() ? nullptr : &pc->boost;

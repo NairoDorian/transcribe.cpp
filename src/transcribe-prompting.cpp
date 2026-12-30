@@ -47,6 +47,57 @@ std::string join(const std::vector<std::string> & terms, const char * sep) {
     return out;
 }
 
+// `term` with the case of its first letter flipped ("Postgres" ->
+// "postgres"), or "" when it does not start with an ASCII letter. Sentence
+// position decides that letter's case in the transcript, not the term list.
+static std::string flip_first_letter(const std::string & term) {
+    std::string out = strip(term);
+    if (out.empty()) {
+        return "";
+    }
+    const char c = out[0];
+    if (c >= 'a' && c <= 'z') {
+        out[0] = static_cast<char>(c - 'a' + 'A');
+    } else if (c >= 'A' && c <= 'Z') {
+        out[0] = static_cast<char>(c - 'A' + 'a');
+    } else {
+        return "";
+    }
+    return out;
+}
+
+std::vector<std::vector<int32_t>> boost_phrases(const Tokenizer &                tok,
+                                                const std::vector<std::string> & terms,
+                                                int                              lo,
+                                                int                              hi,
+                                                const char *                     tag) {
+    std::vector<std::vector<int32_t>> phrases;
+    const auto                        unknown = [&](const std::vector<int32_t> & ids) {
+        return std::any_of(ids.begin(), ids.end(), [&](int32_t id) { return tok.is_unknown(id); });
+    };
+    for (const std::string & term : terms) {
+        std::vector<int32_t> ids;
+        if (tok.encode_sentencepiece_bpe(term, ids, lo, hi, /*remove_extra_whitespaces=*/true) != TRANSCRIBE_OK) {
+            log_msg(TRANSCRIBE_LOG_LEVEL_WARN, "%s: this tokenizer cannot encode vocabulary terms; ignoring them", tag);
+            return {};
+        }
+        if (unknown(ids)) {
+            log_msg(TRANSCRIBE_LOG_LEVEL_WARN,
+                    "%s: vocabulary term '%s' has characters the model cannot write; skipped", tag, term.c_str());
+            continue;
+        }
+        phrases.push_back(std::move(ids));
+
+        const std::string flipped = flip_first_letter(term);
+        if (!flipped.empty() &&
+            tok.encode_sentencepiece_bpe(flipped, ids, lo, hi, /*remove_extra_whitespaces=*/true) == TRANSCRIBE_OK &&
+            !unknown(ids)) {
+            phrases.push_back(std::move(ids));
+        }
+    }
+    return phrases;
+}
+
 transcribe_status check_plain_text(const Tokenizer & tok, const std::string & text, const char * what) {
     // Candidate literals are "<...>" and "[...]" spans up to a control
     // token's plausible length. "<|...|>" pieces are rejected whenever the

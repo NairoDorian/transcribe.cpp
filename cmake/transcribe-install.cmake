@@ -64,6 +64,9 @@ install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/src/third_party/cJSON/LICENSE"
 install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/licenses/audio-cpp-Apache-2.0.txt"
     DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/transcribe
     RENAME LICENSE.audio-cpp)
+install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/licenses/tinyasr-Apache-2.0.txt"
+    DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/transcribe
+    RENAME LICENSE.tinyasr)
 
 # --- libtranscribe ------------------------------------------------------------
 # ggml's own install rules cover ggml / ggml-base. They ALSO declare an install

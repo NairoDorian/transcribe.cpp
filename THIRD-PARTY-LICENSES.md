@@ -14,6 +14,7 @@ reproduced here for convenience.
 | Earshot VAD (network weights, front-end tables) | MIT (dual MIT OR Apache-2.0 upstream; used under MIT) | [`licenses/earshot-MIT.txt`](licenses/earshot-MIT.txt) | pykeio/earshot 1.2.2 (`src/earshot-weights.inl`, `src/transcribe-earshot-*`) |
 | RNNoise model and algorithm, via nnnoiseless | BSD-3-Clause | [`licenses/rnnoise-nnnoiseless-BSD-3-Clause.txt`](licenses/rnnoise-nnnoiseless-BSD-3-Clause.txt) | nnnoiseless 0.5.2 (`src/rnnoise-weights.inl`, `src/transcribe-rnnoise.*`) |
 | audio.cpp (Earshot SIMD kernels, graph-optimizer subset) | Apache-2.0 | [`licenses/audio-cpp-Apache-2.0.txt`](licenses/audio-cpp-Apache-2.0.txt) | 0xShug0/audio.cpp #1095 / #1102 (`src/transcribe-earshot-engine.cpp`, `src/transcribe-earshot-kernels.inc`, `src/transcribe-graph-opt.h`) |
+| TinyASR (model graphs, search and end-of-turn head) | Apache-2.0 | [`licenses/tinyasr-Apache-2.0.txt`](licenses/tinyasr-Apache-2.0.txt) | TelegramMessenger/TinyASR `0b8ad96c` (Hugging Face), dkaraush/tinyasr `c2e03f26` (`src/arch/tinyasr/`) |
 
 Prebuilt artifacts carry these same texts alongside the binaries:
 `cmake --install` stages them under `share/licenses/transcribe/`, the native
@@ -167,3 +168,13 @@ installed binary.
   - a subset of its `graph_optimizer.cpp`, in `src/transcribe-graph-opt.h`.
 
   Each adapted file states its origin and the changes made.
+- **TinyASR** (Apache-2.0),
+  [`licenses/tinyasr-Apache-2.0.txt`](licenses/tinyasr-Apache-2.0.txt),
+  installed as `LICENSE.tinyasr`. `src/arch/tinyasr/` re-implements in C++ and
+  ggml the arithmetic of the makers' training code (itself from k2-fsa/icefall,
+  Apache-2.0) and, for the end-of-turn head, of their runtime. Both were GPL-3.0
+  until 2026-12-29 (`ded454fb88`) and are Apache-2.0 since; only files as they
+  stand after that change were used, at the revisions named above. The port
+  itself comes from handy-computer/transcribe.cpp pull requests 350 and 351,
+  offered under this project's MIT licence. The model files converted from
+  that revision are Apache-2.0 too.

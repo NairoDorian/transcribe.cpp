@@ -28,6 +28,9 @@ struct TinyASRModel final : transcribe_model {
     ggml_context *             ctx_meta = nullptr;
     BackendPlan                plan;
     load_common::WeightStorage storage;
+    // Encoder linear weights in ggml's repacked layout, where it has a kernel
+    // for their type on this CPU.
+    ggml_backend_buffer_t      cpu_repack_buffer = nullptr;
     bool                       is_zap = false;
     ZapConfig                  zap_cfg;
     ZapHostWeights             zap_host;

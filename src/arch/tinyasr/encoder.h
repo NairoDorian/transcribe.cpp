@@ -13,6 +13,10 @@ ggml_tensor * bias_norm(ggml_context * ctx, ggml_tensor * x, ggml_tensor * bias,
 
 struct EncoderInputs {
     ggml_tensor *              positions = nullptr;
+    // Host copy of `positions`, computed once per graph: a stream uploads the
+    // same table at every chunk, because the allocator may reuse an input's
+    // memory during the compute.
+    std::vector<float>         position_table;
     std::vector<ggml_tensor *> stacks;
     std::vector<ggml_tensor *> masks;
 
@@ -37,7 +41,7 @@ ggml_tensor * encode(ggml_context *  ctx,
                      ggml_tensor *   x,
                      EncoderInputs & inputs,
                      bool            streaming = false);
-void set_encoder_inputs(const EncoderInputs & inputs, const Config & config, const EncoderState * state = nullptr);
-void get_encoder_state(const EncoderInputs & inputs, const Config & config, EncoderState & state);
+void          set_encoder_inputs(EncoderInputs & inputs, const Config & config, const EncoderState * state = nullptr);
+void          get_encoder_state(const EncoderInputs & inputs, const Config & config, EncoderState & state);
 
 }  // namespace transcribe::tinyasr

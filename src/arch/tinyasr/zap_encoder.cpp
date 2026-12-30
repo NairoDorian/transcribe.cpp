@@ -13,7 +13,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
-#include <cstring>
+#include <cstdlib>
 #include <string>
 #include <vector>
 
@@ -234,60 +234,72 @@ ggml_tensor * build_layer(ggml_context * ctx, AttnCtx & ac, ggml_tensor * src) {
 
 }  // namespace
 
-void zap_make_angular_basis(int seq_len, int left_context, std::vector<float> & out) {
-    constexpr int F     = 64;
-    const int     Trows = 2 * seq_len + left_context - 1;
-    out.assign(static_cast<size_t>(Trows) * (2 * F), 0.0f);
+namespace {
 
-    double freqs[F];
-    {
-        uint32_t     fbuf[F];
-        const double lo = std::log(0.001);
-        const double hi = std::log(1.001);
-        for (int i = 0; i < F; ++i) {
-            const double lf = lo + (hi - lo) * (static_cast<double>(i) / (F - 1));
-            const float  fr = static_cast<float>(std::exp(lf) - 0.001);
-            float        v  = static_cast<float>(3.14159265358979323846 * static_cast<double>(fr));
-            if (i == 0) {
-                v = 0.0f;
-            }
-            std::memcpy(&fbuf[i], &v, sizeof(v));
-            freqs[i] = static_cast<double>(v);
-        }
+constexpr int k_basis_freqs = 64;
+
+// Rows for the distances table.size() / 128 .. count - 1, appended.
+void extend_basis_table(std::vector<float> & table, int count) {
+    constexpr int F    = k_basis_freqs;
+    const int     have = static_cast<int>(table.size() / (2 * F));
+    if (have >= count) {
+        return;
     }
-    double W[F - 1], Wl[F], Wr[F], scale[F];
-    for (int i = 0; i < F - 1; ++i) {
-        W[i] = freqs[i + 1] - freqs[i];
-    }
+    table.resize(static_cast<size_t>(count) * (2 * F));
+
+    double       freqs[F];
+    const double lo = std::log(0.001);
+    const double hi = std::log(1.001);
     for (int i = 0; i < F; ++i) {
-        Wl[i]    = i == 0 ? W[0] : W[i - 1];
-        Wr[i]    = i == F - 1 ? W[F - 2] : W[i];
+        const double lf = lo + (hi - lo) * (static_cast<double>(i) / (F - 1));
+        const float  fr = static_cast<float>(std::exp(lf) - 0.001);
+        freqs[i]        = i == 0 ? 0.0 : static_cast<double>(static_cast<float>(3.14159265358979323846 * fr));
+    }
+    double Wl[F], Wr[F], scale[F];
+    for (int i = 0; i < F; ++i) {
+        Wl[i]    = i == 0 ? freqs[1] - freqs[0] : freqs[i] - freqs[i - 1];
+        Wr[i]    = i == F - 1 ? freqs[F - 1] - freqs[F - 2] : freqs[i + 1] - freqs[i];
         scale[i] = 0.5 * (Wr[i] + Wl[i]);
     }
-    const double pi = 3.14159265358979323846;
-    (void) pi;
-    for (int r = 0; r < Trows; ++r) {
-        const double t   = static_cast<double>(r - (seq_len + left_context - 1));
-        float *      row = out.data() + static_cast<size_t>(r) * (2 * F);
-        if (t == 0.0) {
-            for (int i = 0; i < F; ++i) {
-                row[i]     = 1.0f;
-                row[F + i] = 0.0f;
-            }
+    for (int r = have; r < count; ++r) {
+        float * row = table.data() + static_cast<size_t>(r) * (2 * F);
+        if (r == 0) {
+            std::fill_n(row, F, 1.0f);
+            std::fill_n(row + F, F, 0.0f);
             continue;
         }
+        const double t  = static_cast<double>(r);
         const double t2 = t * t;
         for (int i = 0; i < F; ++i) {
-            const double C   = freqs[i];
-            const double ang = C * t;
-            const double ar  = (C - Wr[i]) * t;
-            const double al  = (C + Wl[i]) * t;
-            double re = (std::cos(ang) - std::cos(ar)) / (Wr[i] * t2) + (std::cos(ang) - std::cos(al)) / (Wl[i] * t2);
-            double im = (std::sin(ang) - std::sin(ar)) / (Wr[i] * t2) + (std::sin(ang) - std::sin(al)) / (Wl[i] * t2);
-            re /= scale[i];
-            im /= scale[i];
-            row[i]     = static_cast<float>(re);
-            row[F + i] = static_cast<float>(im);
+            const double ang = freqs[i] * t;
+            const double ar  = (freqs[i] - Wr[i]) * t;
+            const double al  = (freqs[i] + Wl[i]) * t;
+            const double c   = std::cos(ang);
+            const double s   = std::sin(ang);
+            const double re  = (c - std::cos(ar)) / (Wr[i] * t2) + (c - std::cos(al)) / (Wl[i] * t2);
+            const double im  = (s - std::sin(ar)) / (Wr[i] * t2) + (s - std::sin(al)) / (Wl[i] * t2);
+            row[i]           = static_cast<float>(re / scale[i]);
+            row[F + i]       = static_cast<float>(im / scale[i]);
+        }
+    }
+}
+
+}  // namespace
+
+void zap_make_angular_basis(int seq_len, int left_context, std::vector<float> & table, std::vector<float> & out) {
+    constexpr int F     = k_basis_freqs;
+    const int     zero  = seq_len + left_context - 1;
+    const int     Trows = zero + seq_len;
+    extend_basis_table(table, zero + 1);
+    out.resize(static_cast<size_t>(Trows) * (2 * F));
+    for (int r = 0; r < Trows; ++r) {
+        // The real part is even in the distance, the imaginary part odd.
+        const int     t   = r - zero;
+        const float * src = table.data() + static_cast<size_t>(std::abs(t)) * (2 * F);
+        float *       row = out.data() + static_cast<size_t>(r) * (2 * F);
+        std::copy_n(src, F, row);
+        for (int i = 0; i < F; ++i) {
+            row[F + i] = t < 0 ? -src[F + i] : src[F + i];
         }
     }
 }
@@ -478,13 +490,14 @@ void zap_fill_full_inputs(const ZapFullGraph & g, const ZapConfig & cfg) {
         int32_t v = g.lang;
         ggml_backend_tensor_set(g.inputs.lang_ids, &v, 0, sizeof(v));
     }
+    std::vector<float> table;
+    std::vector<float> basis;
     for (int s = 0; s < cfg.n_stacks; ++s) {
         const int    T_s = g.T_stack[s];
         const auto & si  = g.inputs.stacks[s];
         // basis
         {
-            std::vector<float> basis;
-            zap_make_angular_basis(T_s, 0, basis);
+            zap_make_angular_basis(T_s, 0, table, basis);
             ggml_backend_tensor_set(si.basis, basis.data(), 0, basis.size() * sizeof(float));
         }
         // pos counters 1..T
@@ -897,7 +910,7 @@ transcribe_status zap_build_stream_graph(ggml_context *    ctx,
     return TRANSCRIBE_OK;
 }
 
-void zap_fill_stream_inputs(const ZapStreamGraph & g,
+void zap_fill_stream_inputs(ZapStreamGraph &       g,
                             const ZapConfig &      cfg,
                             const ZapStreamState & st,
                             const float *          mel,
@@ -912,17 +925,19 @@ void zap_fill_stream_inputs(const ZapStreamGraph & g,
         ggml_backend_tensor_set(g.sel_rest, &sr, 0, sizeof(float));
     }
 
-    int idx = 0;
+    int                idx = 0;
+    std::vector<float> table;
     for (int s = 0; s < cfg.n_stacks; ++s) {
         const auto & stg = cfg.stacks[static_cast<size_t>(s)];
-        const auto & si  = g.stacks[s];
+        auto &       si  = g.stacks[s];
         const int    S   = g.chunk / stg.ds;
         const int    L   = cfg.left_context / stg.ds;
         const int    KV  = L + S;
         {
-            std::vector<float> basis;
-            zap_make_angular_basis(S, L, basis);
-            ggml_backend_tensor_set(si.basis, basis.data(), 0, basis.size() * sizeof(float));
+            if (si.basis_rows.empty()) {
+                zap_make_angular_basis(S, L, table, si.basis_rows);
+            }
+            ggml_backend_tensor_set(si.basis, si.basis_rows.data(), 0, si.basis_rows.size() * sizeof(float));
         }
         {
             std::vector<float> pos(static_cast<size_t>(S));

@@ -25,6 +25,9 @@ extern const Arch arch;
 TinyASRModel::~TinyASRModel() {
     ggml_free(ctx_meta);
     storage.reset();
+    if (cpu_repack_buffer != nullptr) {
+        safe_buffer_free(cpu_repack_buffer);
+    }
     for (auto it = plan.scheduler_list.rbegin(); it != plan.scheduler_list.rend(); ++it) {
         safe_backend_free(*it);
     }
@@ -135,6 +138,16 @@ transcribe_status load_weights(Loader & loader, const transcribe_model_load_para
     }
     m->backend         = ggml_backend_name(m->plan.primary);
     m->primary_backend = m->plan.primary;
+    // The predictor and joiner are read on the host, so only the encoder's
+    // linear weights, consumed directly as MUL_MAT src0, qualify.
+    m->cpu_repack_buffer = load_common::alloc_cpu_repack_weights(
+        m->plan, m->ctx_meta,
+        [](const ggml_tensor * t) {
+            const char * name = ggml_get_name(t);
+            return ggml_is_quantized(t->type) &&
+                   (std::strncmp(name, "enc.", 4) == 0 || std::strcmp(name, "encoder_embed.out.weight") == 0);
+        },
+        "tinyasr");
     if (auto st =
             load_common::load_weights(loader.path(), data.get(), m->ctx_meta, m->plan, params, "tinyasr", m->storage);
         st != TRANSCRIBE_OK) {

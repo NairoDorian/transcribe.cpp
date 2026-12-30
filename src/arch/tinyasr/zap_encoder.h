@@ -52,8 +52,10 @@ transcribe_status zap_build_full_graph(ggml_context *    ctx,
 // Fill F32/I32 graph inputs (basis/mask/pos/lang) after scheduler allocation.
 void zap_fill_full_inputs(const ZapFullGraph & g, const ZapConfig & cfg);
 
-// Host helper: angular-frequency basis rows [Trows, 128] (row-major).
-void zap_make_angular_basis(int seq_len, int left_context, std::vector<float> & out);
+// Host helper: angular-frequency basis rows [2 * seq_len + left_context - 1, 128]
+// (row-major), one per distance. `table` keeps the rows of the distances seen
+// so far, so stacks and chunks that share it compute each only once.
+void zap_make_angular_basis(int seq_len, int left_context, std::vector<float> & table, std::vector<float> & out);
 
 // ---------------------------------------------------------------------------
 // Streaming graph (chunk = cfg.chunk at 50 Hz; non-causal frontend run on a
@@ -95,6 +97,7 @@ struct ZapStreamStackInputs {
     ggml_tensor *                     basis = nullptr;
     ggml_tensor *                     mask  = nullptr;
     ggml_tensor *                     pos   = nullptr;
+    std::vector<float>                basis_rows;  // host copy, computed once per graph
     std::vector<ZapLayerCacheTensors> layers;
 };
 
@@ -120,7 +123,7 @@ transcribe_status zap_build_stream_graph(ggml_context *    ctx,
                                          bool              first_chunk,
                                          ZapStreamGraph &  g);
 
-void zap_fill_stream_inputs(const ZapStreamGraph & g,
+void zap_fill_stream_inputs(ZapStreamGraph &       g,
                             const ZapConfig &      cfg,
                             const ZapStreamState & st,
                             const float *          mel,

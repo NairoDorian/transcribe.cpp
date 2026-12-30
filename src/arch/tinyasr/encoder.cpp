@@ -248,6 +248,7 @@ ggml_tensor * encode(ggml_context * ctx, const Weights & w, ggml_tensor * x, Enc
     const int64_t  frames  = x->ne[1];
     const int      history = streaming ? cfg.left_context : 0;
     inputs.cache.clear();
+    inputs.position_table.clear();
     inputs.stacks.assign(static_cast<size_t>(cfg.n_stacks), nullptr);
     inputs.masks.assign(static_cast<size_t>(cfg.n_stacks), nullptr);
     inputs.positions = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, cfg.pos_dim, history + 2 * frames - 1);
@@ -299,24 +300,30 @@ ggml_tensor * encode(ggml_context * ctx, const Weights & w, ggml_tensor * x, Enc
     return downsample(ctx, x, w.get("enc.downsample_output.bias"));
 }
 
-void set_encoder_inputs(const EncoderInputs & inputs, const Config & config, const EncoderState * state) {
-    const int64_t      size   = inputs.positions->ne[1];
-    const int64_t      zero   = state ? static_cast<int64_t>(config.left_context) + config.chunk - 1 : size / 2;
-    const float        length = std::sqrt(static_cast<float>(config.pos_dim));
-    const float        scale  = static_cast<float>(config.pos_dim / (2.0 * std::acos(-1.0)));
-    std::vector<float> positions(static_cast<size_t>(size) * config.pos_dim);
+static void fill_position_table(EncoderInputs & inputs, const Config & config, bool streaming) {
+    const int64_t size   = inputs.positions->ne[1];
+    const int64_t zero   = streaming ? static_cast<int64_t>(config.left_context) + config.chunk - 1 : size / 2;
+    const float   length = std::sqrt(static_cast<float>(config.pos_dim));
+    const float   scale  = static_cast<float>(config.pos_dim / (2.0 * std::acos(-1.0)));
+    inputs.position_table.resize(static_cast<size_t>(size) * config.pos_dim);
     for (int64_t i = 0; i < size; ++i) {
         const float delta = static_cast<float>(i - zero);
         const float value = length * (std::log(std::abs(delta) + length) - std::log(length));
         const float angle = std::atan(std::copysign(value, delta) / scale);
-        float *     row   = positions.data() + i * config.pos_dim;
+        float *     row   = inputs.position_table.data() + i * config.pos_dim;
         for (int j = 0; j < config.pos_dim / 2; ++j) {
             row[2 * j]     = std::cos(angle * (j + 1));
             row[2 * j + 1] = std::sin(angle * (j + 1));
         }
         row[config.pos_dim - 1] = 1.0f;
     }
-    ggml_backend_tensor_set(inputs.positions, positions.data(), 0, positions.size() * sizeof(float));
+}
+
+void set_encoder_inputs(EncoderInputs & inputs, const Config & config, const EncoderState * state) {
+    if (inputs.position_table.empty()) {
+        fill_position_table(inputs, config, state != nullptr);
+    }
+    ggml_backend_tensor_set(inputs.positions, inputs.position_table.data(), 0, ggml_nbytes(inputs.positions));
     if (!state) {
         return;
     }

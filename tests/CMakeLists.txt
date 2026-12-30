@@ -823,6 +823,18 @@ set(TRANSCRIBE_FIXTURE_FILES
     ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/arch_tinyasr_bad_zap_downsampling.gguf
     ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/arch_tinyasr_bad_zap_decoder_dim.gguf
     ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/arch_tinyasr_bad_zap_langs.gguf
+    ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/arch_tinyasr_bad_zap_freqs.gguf
+    ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/arch_tinyasr_bad_zap_stem_dim.gguf
+    ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/arch_tinyasr_bad_zap_odd_factors.gguf
+    ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/arch_tinyasr_bad_zap_chunk.gguf
+    ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/arch_tinyasr_bad_zap_left_context.gguf
+    ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/arch_tinyasr_bad_zap_layers.gguf
+    ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/arch_tinyasr_bad_zap_shared.gguf
+    ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/arch_tinyasr_bad_zip_decoder_dim.gguf
+    ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/arch_tinyasr_bad_zip_left_context.gguf
+    ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/arch_tinyasr_bad_zip_chunk.gguf
+    ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/arch_tinyasr_bad_zip_heads.gguf
+    ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/arch_tinyasr_bad_zip_layers.gguf
     ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/arch_gigaam_v4_minimal.gguf
     ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/arch_gigaam_multilingual_v2_minimal.gguf
     ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/arch_gigaam_multilingual_v2_duplicate.gguf

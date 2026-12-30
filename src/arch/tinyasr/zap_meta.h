@@ -10,6 +10,16 @@ struct gguf_context;
 
 namespace transcribe::tinyasr {
 
+// Sanity limits on the geometry a model file may declare, several times what
+// any shipped pack uses. k_max_layers also bounds the encoder graph's nodes.
+constexpr int k_max_dim          = 4096;
+constexpr int k_max_head_dim     = 1024;
+constexpr int k_max_heads        = 64;
+constexpr int k_max_kernel       = 255;
+constexpr int k_max_layers       = 64;
+constexpr int k_max_chunk        = 512;
+constexpr int k_max_left_context = 4096;
+
 // Zapformer v10 c6 geometry is fixed per checkpoint config, but keep every
 // field metadata-driven so all 26 packs share one runtime without hardcoded
 // per-variant checks.

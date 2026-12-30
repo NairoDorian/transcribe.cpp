@@ -99,7 +99,13 @@ int main() {
     transcribe_model_free(load("arch_tinyasr_bad_shape.gguf", true, TRANSCRIBE_OK));
     transcribe_model_free(load("arch_tinyasr_bad_shape.gguf", false, TRANSCRIBE_ERR_GGUF));
     for (const char * file : { "arch_tinyasr_bad_zap_context.gguf", "arch_tinyasr_bad_zap_downsampling.gguf",
-                               "arch_tinyasr_bad_zap_decoder_dim.gguf", "arch_tinyasr_bad_zap_langs.gguf" }) {
+                               "arch_tinyasr_bad_zap_decoder_dim.gguf", "arch_tinyasr_bad_zap_langs.gguf",
+                               "arch_tinyasr_bad_zap_freqs.gguf", "arch_tinyasr_bad_zap_stem_dim.gguf",
+                               "arch_tinyasr_bad_zap_odd_factors.gguf", "arch_tinyasr_bad_zap_chunk.gguf",
+                               "arch_tinyasr_bad_zap_left_context.gguf", "arch_tinyasr_bad_zap_layers.gguf",
+                               "arch_tinyasr_bad_zap_shared.gguf", "arch_tinyasr_bad_zip_decoder_dim.gguf",
+                               "arch_tinyasr_bad_zip_left_context.gguf", "arch_tinyasr_bad_zip_chunk.gguf",
+                               "arch_tinyasr_bad_zip_heads.gguf", "arch_tinyasr_bad_zip_layers.gguf" }) {
         transcribe_model_free(load(file, true, TRANSCRIBE_ERR_GGUF));
     }
     return failures ? EXIT_FAILURE : EXIT_SUCCESS;

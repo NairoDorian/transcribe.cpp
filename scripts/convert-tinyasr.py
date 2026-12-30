@@ -1120,12 +1120,12 @@ def main(argv: list[str] | None = None) -> int:
 
     manifest_pack_list: list[str] | None = None
     if args.all:
-        manifest_path = (
-            snapshot_root / "checkpoints" / "manifest.json"
+        manifest_root = (
+            snapshot_root
             if remote_repo is None
-            else download_snapshot(remote_repo, REVISION, allow_patterns=["checkpoints/manifest.json"])
+            else Path(download_snapshot(remote_repo, REVISION, allow_patterns=["checkpoints/manifest.json"]))
         )
-        manifest = json.loads(Path(manifest_path).read_text(encoding="utf-8"))
+        manifest = json.loads((manifest_root / "checkpoints" / "manifest.json").read_text(encoding="utf-8"))
         manifest_pack_list = sorted(
             e["model"].removesuffix(".tzf.gz")
             for e in manifest

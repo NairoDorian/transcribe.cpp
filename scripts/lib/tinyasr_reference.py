@@ -172,7 +172,7 @@ def _resolve_weight_file(
     manifest_path = root / "checkpoints/manifest.json"
     rel = None
     if manifest_path.exists():
-        for m in json.loads(manifest_path.read_text()):
+        for m in json.loads(manifest_path.read_text(encoding="utf-8")):
             if m.get("model") == f"{pack}.tzf.gz":
                 rel = m["checkpoint"]
                 break
@@ -195,7 +195,7 @@ def _resolve_weight_file(
         # Trusted local snapshot with weights stored separately.
         from huggingface_hub import hf_hub_download
 
-        cached = Path(hf_hub_download(model=REPO, filename=rel, revision=revision))
+        cached = Path(hf_hub_download(repo_id=REPO, filename=rel, revision=revision))
         return cached, rel
     # Snapshot download above fetched only files matching allow_patterns; the
     # selected checkpoint is already present.
@@ -229,7 +229,7 @@ class TinyASRModel(nn.Module):
 
         root = _resolve_snapshot(model, revision, pack)
         cfg_path = root / f"checkpoints/float32/{pack}/config.json"
-        config = json.loads(cfg_path.read_text())
+        config = json.loads(cfg_path.read_text(encoding="utf-8"))
         arch = config["architecture"]
         if arch not in ("zipformer", "zapformer"):
             raise ValueError(f"unsupported architecture {arch!r} in {cfg_path}")
@@ -244,7 +244,7 @@ class TinyASRModel(nn.Module):
         self.blocks = self._find_blocks(root, pack)
         self.own = self._read_own(root, pack)
 
-        self.pieces = json.loads((root / f"checkpoints/float32/{pack}/tokens.json").read_text())
+        self.pieces = json.loads((root / f"checkpoints/float32/{pack}/tokens.json").read_text(encoding="utf-8"))
         weight_path, weight_rel = _resolve_weight_file(
             root, model, revision, pack, arch, weights_dir
         )
@@ -326,7 +326,7 @@ class TinyASRModel(nn.Module):
 
         self.revision = revision if (
             (root / "REVISION").exists()
-            and (root / "REVISION").read_text().strip() == revision
+            and (root / "REVISION").read_text(encoding="utf-8").strip() == revision
             and Path(model).expanduser().is_dir()
         ) else (None if Path(model).expanduser().is_dir() else revision)
         self.snapshot_root = root
@@ -471,7 +471,7 @@ class TinyASRModel(nn.Module):
     def _find_blocks(self, root: Path, pack: str) -> list[tuple[int, str | None]]:
         if self.lang_size <= 0:
             return []
-        tokens = json.loads((root / f"checkpoints/float32/{pack}/tokens.json").read_text())
+        tokens = json.loads((root / f"checkpoints/float32/{pack}/tokens.json").read_text(encoding="utf-8"))
         n_blocks = (len(tokens) - self.shared) // self.lang_size
         blocks = []
         for k in range(n_blocks):
@@ -485,7 +485,7 @@ class TinyASRModel(nn.Module):
     def _read_own(self, root: Path, pack: str) -> dict[str, str] | None:
         p = root / f"checkpoints/float32/{pack}/tokenizer/own.json"
         if p.exists():
-            return json.loads(p.read_text())
+            return json.loads(p.read_text(encoding="utf-8"))
         return None
 
     def language_row(self, language: str | None) -> int:

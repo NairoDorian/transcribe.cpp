@@ -305,23 +305,25 @@ transcribe_status read_header(const gguf_context * gguf, Tokenizer & tok, Config
     if (config.blank != 0) {
         return bad_key("stt.tinyasr.blank");
     }
-    if (config.decoder_dim < 1 || config.decoder_dim % 4 != 0) {
+    // Upper bounds keep every size computed below, and the caches a stream
+    // allocates from them, far from overflow whatever the file claims.
+    if (config.decoder_dim < 1 || config.decoder_dim > k_max_dim || config.decoder_dim % 4 != 0) {
         return bad_key("stt.tinyasr.decoder_dim");
     }
-    if (config.joiner_dim < 1) {
+    if (config.joiner_dim < 1 || config.joiner_dim > k_max_dim) {
         return bad_key("stt.tinyasr.joiner_dim");
     }
     if (config.context < 2 || config.context > 16) {
         return bad_key("stt.tinyasr.context");
     }
     // The frontend takes the last three of `chunk` stem frames as future context.
-    if (config.chunk < 4 || config.chunk % 2 != 0) {
+    if (config.chunk < 4 || config.chunk > k_max_chunk || config.chunk % 2 != 0) {
         return bad_key("stt.tinyasr.chunk");
     }
-    if (config.pos_dim < 2 || config.pos_dim % 2 != 0) {
+    if (config.pos_dim < 2 || config.pos_dim > k_max_head_dim || config.pos_dim % 2 != 0) {
         return bad_key("stt.tinyasr.pos_dim");
     }
-    if (config.left_context < 0) {
+    if (config.left_context < 0 || config.left_context > k_max_left_context) {
         return bad_key("stt.tinyasr.left_context");
     }
 
@@ -387,6 +389,7 @@ transcribe_status read_header(const gguf_context * gguf, Tokenizer & tok, Config
 
     config.stages.resize(static_cast<size_t>(n));
     config.encoder_width = 0;
+    int total_layers     = 0;
     for (int i = 0; i < n; ++i) {
         Stage & stage        = config.stages[static_cast<size_t>(i)];
         stage.dim            = encoder_dim[i];
@@ -398,31 +401,32 @@ transcribe_status read_header(const gguf_context * gguf, Tokenizer & tok, Config
         stage.pos_head_dim   = pos_head_dim[i];
         stage.ff             = feedforward_dim[i];
         stage.kernel         = cnn_module_kernel[i];
-        if (stage.dim < 1 || stage.dim % 4 != 0) {
+        if (stage.dim < 1 || stage.dim > k_max_dim || stage.dim % 4 != 0) {
             return bad_key("stt.tinyasr.encoder_dim");
         }
-        if (stage.layers < 1) {
+        if (stage.layers < 1 || stage.layers > k_max_layers - total_layers) {
             return bad_key("stt.tinyasr.num_encoder_layers");
         }
-        if (stage.factor < 1) {
+        total_layers += stage.layers;
+        if (stage.factor < 1 || stage.factor > config.chunk) {
             return bad_key("stt.tinyasr.downsampling_factor");
         }
-        if (stage.heads < 1) {
+        if (stage.heads < 1 || stage.heads > k_max_heads) {
             return bad_key("stt.tinyasr.num_heads");
         }
-        if (stage.query_head_dim < 1) {
+        if (stage.query_head_dim < 1 || stage.query_head_dim > k_max_head_dim) {
             return bad_key("stt.tinyasr.query_head_dim");
         }
-        if (stage.value_head_dim < 1) {
+        if (stage.value_head_dim < 1 || stage.value_head_dim > k_max_head_dim) {
             return bad_key("stt.tinyasr.value_head_dim");
         }
-        if (stage.pos_head_dim < 1) {
+        if (stage.pos_head_dim < 1 || stage.pos_head_dim > k_max_head_dim) {
             return bad_key("stt.tinyasr.pos_head_dim");
         }
-        if (stage.ff < 1 || stage.ff % 4 != 0) {
+        if (stage.ff < 1 || stage.ff > 4 * k_max_dim || stage.ff % 4 != 0) {
             return bad_key("stt.tinyasr.feedforward_dim");
         }
-        if (stage.kernel < 3 || stage.kernel % 2 == 0) {
+        if (stage.kernel < 3 || stage.kernel > k_max_kernel || stage.kernel % 2 == 0) {
             return bad_key("stt.tinyasr.cnn_module_kernel");
         }
         if (config.chunk % stage.factor != 0 || config.left_context % stage.factor != 0) {

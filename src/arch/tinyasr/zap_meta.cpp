@@ -4,7 +4,9 @@
 #include "transcribe-log.h"
 #include "transcribe-meta.h"
 
-#include <cstring>
+#include <algorithm>
+#include <cstdint>
+#include <utility>
 
 namespace transcribe::tinyasr {
 
@@ -22,7 +24,7 @@ bool get_u32_or_i32(const gguf_context * gguf, const char * key, uint32_t & out)
     int32_t s = 0;
     if (read_int32_kv(gguf, key, s) == KvResult::Ok) {
         out = static_cast<uint32_t>(s);
-        return true;
+        return s >= 0;
     }
     return false;
 }
@@ -181,8 +183,21 @@ transcribe_status zap_read_config(const gguf_context * gguf, ZapConfig & cfg) {
     if (cfg.blank != 0) {
         return bad_key("stt.tinyasr.blank");
     }
-    if (cfg.num_freqs < 1) {
+    // The angular basis is built for 64 frequencies.
+    if (cfg.num_freqs != 64) {
         return bad_key("stt.tinyasr.num_freqs");
+    }
+    if (cfg.vocab <= 0 || cfg.shared < 0 || cfg.lang_size < 0) {
+        return bad_key("stt.tinyasr.vocab");
+    }
+    if (cfg.lang_size == 0) {
+        if (cfg.shared != cfg.vocab) {
+            return bad_key("stt.tinyasr.shared");
+        }
+    } else if ((cfg.active_lang_blocks != 1 && cfg.active_lang_blocks != cfg.n_langs) ||
+               static_cast<int64_t>(cfg.shared) + static_cast<int64_t>(cfg.active_lang_blocks) * cfg.lang_size !=
+                   cfg.vocab) {
+        return bad_key("stt.tinyasr.active_lang_blocks");
     }
     // Optional per-language exclusive-character sets (own.json). Absent keys
     // preserve the old behaviour (no own-character token masking).
@@ -204,7 +219,9 @@ transcribe_status zap_read_config(const gguf_context * gguf, ZapConfig & cfg) {
             cfg.own = std::move(own);
         }
     }
-    if (cfg.chunk < 2 || cfg.chunk % 2 != 0 || cfg.left_context <= 0 || cfg.vocab <= 0) {
+    // Streaming starts each window 6 mel frames before the last one ended.
+    if (cfg.chunk < 4 || cfg.chunk > k_max_chunk || cfg.chunk % 2 != 0 || cfg.left_context <= 0 ||
+        cfg.left_context > k_max_left_context) {
         return bad_key("stt.tinyasr geometry");
     }
 
@@ -223,6 +240,8 @@ transcribe_status zap_read_config(const gguf_context * gguf, ZapConfig & cfg) {
     std::vector<int> ff;
     const bool       have_ff = read_stack_field(gguf, "stt.tinyasr.feedforward_dim", cfg.n_stacks, ff);
     cfg.stacks.resize(static_cast<size_t>(cfg.n_stacks));
+    int max_ds       = 1;
+    int total_layers = 0;
     for (int i = 0; i < cfg.n_stacks; ++i) {
         auto & s = cfg.stacks[static_cast<size_t>(i)];
         s.dim    = vals[0][static_cast<size_t>(i)];
@@ -234,13 +253,32 @@ transcribe_status zap_read_config(const gguf_context * gguf, ZapConfig & cfg) {
         s.pdim   = vals[6][static_cast<size_t>(i)];
         s.kernel = vals[7][static_cast<size_t>(i)];
         s.ff     = have_ff ? ff[static_cast<size_t>(i)] : 0;
-        if (s.dim <= 0 || s.layers <= 0 || s.ds <= 0 || s.heads <= 0 || s.qdim <= 0 || s.vdim <= 0 || s.pdim <= 0 ||
-            s.kernel < 0) {
+        // kernel 0 = no convolution module in this stack.
+        if (s.dim <= 0 || s.dim > k_max_dim || s.layers <= 0 || s.layers > k_max_layers - total_layers || s.ds <= 0 ||
+            s.ds > cfg.chunk || s.heads <= 0 || s.heads > k_max_heads || s.qdim <= 0 || s.qdim > k_max_head_dim ||
+            s.vdim <= 0 || s.vdim > k_max_head_dim || s.pdim <= 0 || s.pdim > k_max_head_dim || s.kernel < 0 ||
+            s.kernel == 1 || s.kernel > k_max_kernel || s.ff < 0 || s.ff > 4 * k_max_dim) {
             return bad_key("stt.tinyasr stack geometry");
         }
         if (cfg.left_context % cfg.chunk != 0 || cfg.chunk % s.ds != 0) {
             return bad_key("stt.tinyasr chunk geometry");
         }
+        max_ds = std::max(max_ds, s.ds);
+        total_layers += s.layers;
+    }
+    // The stem writes 256 channels, and the joiner reads two of the encoder's
+    // frames as one 512-wide vector.
+    if (cfg.stacks[0].dim != 256) {
+        return bad_key("stt.tinyasr.encoder_dim");
+    }
+    // The full-context graph pads the frames to a multiple of the largest
+    // factor, then reshapes by every factor and by the output's 2.
+    bool divides = max_ds % cfg.out_ds == 0;
+    for (const auto & s : cfg.stacks) {
+        divides = divides && max_ds % s.ds == 0;
+    }
+    if (!divides) {
+        return bad_key("stt.tinyasr.downsampling_factor");
     }
     return TRANSCRIBE_OK;
 }

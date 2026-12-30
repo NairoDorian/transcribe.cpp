@@ -2950,6 +2950,19 @@ def _emit_tinyasr_fixtures(out_dir: Path) -> None:
         ),
     )
 
+    # Header-only Zipformer sizes that would overflow or exhaust memory.
+    for suffix, key, value in (
+        ("decoder_dim", "decoder_dim", 1 << 30),
+        ("left_context", "left_context", 1 << 30),
+        ("chunk", "chunk", 1 << 28),
+        ("heads", "num_heads", [4, 4, 4, 1 << 28, 4, 4]),
+        ("layers", "num_encoder_layers", [2, 2, 3, 1000, 3, 2]),
+    ):
+        hp = dict(_TINYASR_ZIP_HP)
+        hp[key] = value
+        kvs = _tinyasr_kvs("zipformer", "tinyasr-en-ru-uk", zip_langs, hp, own_rows=zip_own)
+        _write(out_dir / f"arch_tinyasr_bad_zip_{suffix}.gguf", _build_header(GGUF_MAGIC, kvs))
+
     zap_hp = dict(_TINYASR_ZAP_HP)
     zap_hp["n_langs"] = 1
     zap_kvs = _tinyasr_kvs("zapformer", "tinyasr-am", ["am"], zap_hp, own_rows=["ሀሁ"])
@@ -2965,6 +2978,14 @@ def _emit_tinyasr_fixtures(out_dir: Path) -> None:
         ("downsampling", "output_downsampling_factor", 3),
         ("decoder_dim", "decoder_dim", 1024),
         ("langs", "n_langs", 17),
+        # Geometry the graph would abort on, or size its buffers from.
+        ("freqs", "num_freqs", 32),
+        ("stem_dim", "encoder_dim", [128, 384, 512, 384]),
+        ("odd_factors", "downsampling_factor", [1, 1, 1, 1]),
+        ("chunk", "chunk", 2),
+        ("left_context", "left_context", 1 << 30),
+        ("layers", "num_encoder_layers", [3, 4, 1000, 4]),
+        ("shared", "shared", 32),
     ):
         hp = dict(zap_hp)
         hp[key] = value

@@ -93,29 +93,25 @@ transcribe_status zap_step_if_ready(TinyASRSession & s, bool final_mode, bool & 
     const int mel_win = 2 * chunk + 19;
     const int mel_hop = 2 * chunk;
     const int i       = state.zap.chunk_index;
-    const int ws      = i == 0 ? 0 : i * mel_hop - 6;
-    const int f_need  = i == 0 ? mel_win : i * mel_hop + (mel_win - 6);
-    const int n_samp  = static_cast<int>(state.pcm.size());
-    if (n_samp <= 0) {
+    // pcm starts one frame before this window: that frame supplies the left
+    // edge, so only the actual start of the audio is reflected.
+    const int prefix  = i == 0 ? 0 : 1;
+    const int f_need  = prefix + mel_win;
+    // Past this many samples the window's frames no longer touch the right
+    // edge, so neither later audio nor its reflection can change them.
+    const int need    = (f_need - 1) * hop + ((400 - hop) / 2) + 400;
+    const int n_samp  = static_cast<int>(std::min<size_t>(state.pcm.size(), static_cast<size_t>(need)));
+    if (n_samp <= 0 || (!final_mode && n_samp < need)) {
         return TRANSCRIBE_OK;
     }
-    if (!final_mode) {
-        // Wait until the right edge of the last frame needed by this window
-        // lies in received samples; then the frames are independent of any
-        // later tail reflection.
-        const int need_samples = (f_need - 1) * hop + ((400 - hop) / 2) + 400;
-        if (n_samp < need_samples) {
-            return TRANSCRIBE_OK;
-        }
-    }
     const auto mel_start = ggml_time_us();
-    const int  frames    = compute_fbank(state.pcm.data(), static_cast<size_t>(n_samp), state.mel);
-    if (frames < f_need || ws < 0 || ws + mel_win > frames) {
+    const int  frames    = compute_fbank(state.pcm.data(), n_samp, state.mel);
+    if (frames < f_need) {
         return TRANSCRIBE_OK;
     }
     const auto encode_start = ggml_time_us();
     s.t_mel_us += encode_start - mel_start;
-    zap_fill_stream_inputs(g.zap_stream, cfg, state.zap, state.mel.data() + static_cast<size_t>(ws) * 80,
+    zap_fill_stream_inputs(g.zap_stream, cfg, state.zap, state.mel.data() + static_cast<size_t>(prefix) * 80,
                            state.language);
     if (auto st = compute_graph(s, g); st != TRANSCRIBE_OK) {
         return st;
@@ -153,7 +149,11 @@ transcribe_status zap_step_if_ready(TinyASRSession & s, bool final_mode, bool & 
     }
     state.zap.chunk_index++;
     state.chunks++;
-    ran = true;
+    // The next window starts 6 frames before chunk_index * mel_hop.
+    const int64_t next_start = (static_cast<int64_t>(state.zap.chunk_index) * mel_hop - 7) * hop;
+    state.pcm.erase(state.pcm.begin(), state.pcm.begin() + static_cast<ptrdiff_t>(next_start - state.dropped));
+    state.dropped = next_start;
+    ran           = true;
     return TRANSCRIBE_OK;
 }
 
@@ -175,7 +175,6 @@ transcribe_status process_zap(TinyASRSession &           s,
         }
     } else if (state.received > 0) {
         state.pcm.insert(state.pcm.end(), 16000, 0.0f);
-        state.zap_final = true;
     }
     while (true) {
         bool ran = false;
@@ -186,8 +185,8 @@ transcribe_status process_zap(TinyASRSession &           s,
             break;
         }
     }
-    const int64_t stride_ms     = static_cast<int64_t>(2) * m.zap_cfg.chunk * hop;
-    const int64_t committed     = final ? state.received : std::min<int64_t>(state.received, state.chunks * stride_ms);
+    const int64_t stride        = static_cast<int64_t>(2) * m.zap_cfg.chunk * hop;
+    const int64_t committed     = final ? state.received : std::min<int64_t>(state.received, state.chunks * stride);
     s.stream_audio_input_us     = state.received * 1000 / 16;
     s.stream_audio_committed_us = committed * 1000 / 16;
     if (state.ids.size() != before || final) {

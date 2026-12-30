@@ -59,10 +59,10 @@ struct StreamState {
     std::vector<float>   pcm;
     std::vector<float>   mel;
     std::vector<int32_t> ids;
-    int                  language  = 0;
-    int64_t              chunks    = 0;
-    int64_t              received  = 0;
-    bool                 zap_final = false;
+    int                  language = 0;
+    int64_t              chunks   = 0;
+    int64_t              received = 0;
+    int64_t              dropped  = 0;  // Zapformer: samples trimmed from the front of pcm
 };
 
 struct TinyASRSession final : transcribe_session {

@@ -366,6 +366,10 @@ int main() {
 #if defined(TRANSCRIBE_ENABLE_ARCH_SAVA)
         "arch_sava.gguf",
 #endif
+#if defined(TRANSCRIBE_ENABLE_ARCH_TINYASR)
+        "arch_tinyasr.gguf",
+        "arch_tinyasr_zapformer.gguf",
+#endif
         nullptr,
     };
     for (const char * file : fixtures) {

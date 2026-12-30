@@ -128,6 +128,12 @@ extern const Arch arch;
 }
 #endif
 
+#ifdef TRANSCRIBE_ENABLE_ARCH_TINYASR
+namespace tinyasr {
+extern const Arch arch;
+}
+#endif
+
 #ifdef TRANSCRIBE_ENABLE_ARCH_GRANITE
 namespace granite {
 extern const Arch arch;
@@ -493,6 +499,9 @@ const Arch * find_arch(const char * name, const char * model_hint_path) {
 #endif
 #ifdef TRANSCRIBE_ENABLE_ARCH_SAVA
         &sava::arch,
+#endif
+#ifdef TRANSCRIBE_ENABLE_ARCH_TINYASR
+        &tinyasr::arch,
 #endif
         nullptr,
     };

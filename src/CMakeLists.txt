@@ -125,6 +125,7 @@ set(_all_families
     silero_vad
     smart_turn
     sava
+    tinyasr
 )
 
 if(TRANSCRIBE_MODEL_SET STREQUAL "minimal-multilingual")
@@ -438,6 +439,21 @@ set(_srcs_granite
 # the other two granite families and pulls batchnorm / macaron / depthwise
 # helpers out of conformer/, so both are named here even though only
 # encoder.cpp references them.
+set(_srcs_tinyasr
+    arch/tinyasr/model.cpp
+    arch/tinyasr/stream.cpp
+    arch/tinyasr/capabilities.cpp
+    arch/tinyasr/weights.cpp
+    arch/tinyasr/frontend.cpp
+    arch/tinyasr/encoder.cpp
+    arch/tinyasr/decoder.cpp
+    arch/tinyasr/zap_meta.cpp
+    arch/tinyasr/zap_weights.cpp
+    arch/tinyasr/zap_encoder.cpp
+    arch/tinyasr/zap_decoder.cpp
+    conformer/conformer.cpp
+)
+
 set(_srcs_granite5_ctc
     arch/granite5_ctc/model.cpp
     arch/granite5_ctc/capabilities.cpp

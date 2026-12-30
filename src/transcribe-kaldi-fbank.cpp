@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <cstring>
 #include <utility>
 #include <vector>
@@ -48,7 +49,8 @@ std::vector<float> build_htk_mel_filterbank(int   sample_rate,
                                             int   padded_n_fft,
                                             int   n_mels,
                                             float low_freq,
-                                            float high_freq) {
+                                            float high_freq,
+                                            bool  lhotse) {
     const int n_freq = padded_n_fft / 2 + 1;
     if (high_freq <= 0.0f) {
         high_freq = static_cast<float>(sample_rate) * 0.5f;
@@ -62,6 +64,21 @@ std::vector<float> build_htk_mel_filterbank(int   sample_rate,
 
     std::vector<float> fb(static_cast<size_t>(n_mels) * n_freq, 0.0f);
     for (int m = 0; m < n_mels; ++m) {
+        if (lhotse) {
+            // Lhotse interpolates in mel space with float32 breakpoints.
+            const float low    = static_cast<float>(mel_low);
+            const float step   = static_cast<float>(mel_step);
+            const float left   = low + m * step;
+            const float center = low + (m + 1) * step;
+            const float right  = low + (m + 2) * step;
+            for (int b = 0; b < n_freq - 1; ++b) {
+                const float mel  = 1127.0f * std::log(1.0f + static_cast<float>(b * fft_bin_width) / 700.0f);
+                const float up   = (mel - left) / (center - left);
+                const float down = (right - mel) / (right - center);
+                fb[static_cast<size_t>(m) * n_freq + b] = std::max(0.0f, std::min(up, down));
+            }
+            continue;
+        }
         const double left_mel   = mel_low + m * mel_step;
         const double center_mel = mel_low + (m + 1) * mel_step;
         const double right_mel  = mel_low + (m + 2) * mel_step;
@@ -88,8 +105,8 @@ std::vector<float> build_htk_mel_filterbank(int   sample_rate,
     return fb;
 }
 
-// Symmetric kaldi hamming window: 0.54 - 0.46·cos(2πn/(N-1)).
-std::vector<float> build_hamming_window(int N) {
+// Both Hamming and Povey windows are symmetric (nonperiodic).
+std::vector<float> build_window(int N, bool povey) {
     std::vector<float> w(static_cast<size_t>(N));
     if (N <= 1) {
         for (auto & v : w) {
@@ -99,7 +116,11 @@ std::vector<float> build_hamming_window(int N) {
     }
     const double a = 2.0 * M_PI / (N - 1);
     for (int i = 0; i < N; ++i) {
-        w[static_cast<size_t>(i)] = static_cast<float>(0.54 - 0.46 * std::cos(a * i));
+        if (povey) {
+            w[static_cast<size_t>(i)] = std::pow(0.5f - 0.5f * std::cos(static_cast<float>(a) * i), 0.85f);
+        } else {
+            w[static_cast<size_t>(i)] = static_cast<float>(0.54 - 0.46 * std::cos(a * i));
+        }
     }
     return w;
 }
@@ -110,8 +131,10 @@ KaldiFbankFrontend::KaldiFbankFrontend(KaldiFbankParams params) :
     params_(std::move(params)),
     padded_n_fft_(next_pow2(params_.win_length)),
     fft_pow2_(padded_n_fft_) {
-    mel_fb_ = build_htk_mel_filterbank(params_.sample_rate, padded_n_fft_, params_.n_mels, kMelLowFreq, kMelHighFreq);
-    window_ = build_hamming_window(params_.win_length);
+    const float high = params_.lhotse ? params_.sample_rate * 0.5f - 400.0f : kMelHighFreq;
+    mel_fb_ =
+        build_htk_mel_filterbank(params_.sample_rate, padded_n_fft_, params_.n_mels, kMelLowFreq, high, params_.lhotse);
+    window_ = build_window(params_.win_length, params_.lhotse);
 
     // Trailing zeros are trimmed first so an all-zero band collapses to an
     // empty span rather than [0, n_freq).
@@ -150,8 +173,12 @@ int KaldiFbankFrontend::compute(const float *        pcm,
     }
 
     // Snip-edges framing: T_frames = 1 + floor((N - win_length) / hop).
-    const int T_frames =
-        1 + static_cast<int>((n_samples - static_cast<size_t>(win_length)) / static_cast<size_t>(hop_length));
+    // With snip_edges=false (lhotse) the first frame is centered at half a hop.
+    // n_samples >= win_length above keeps every reflected index in range.
+    const size_t hop       = static_cast<size_t>(hop_length);
+    const int    frame_pad = params_.lhotse ? (win_length - hop_length) / 2 : 0;
+    const int    T_frames  = params_.lhotse ? static_cast<int>((n_samples + hop / 2) / hop) :
+                                              1 + static_cast<int>((n_samples - static_cast<size_t>(win_length)) / hop);
     if (T_frames <= 0) {
         out_features.clear();
         return 0;
@@ -174,10 +201,18 @@ int KaldiFbankFrontend::compute(const float *        pcm,
 
         for (int t = tid; t < T_frames; t += workers) {
             // Step 1-2: read frame, upscale, and accumulate DC mean in one pass.
-            const size_t base = static_cast<size_t>(t) * hop_length;
-            double       sum  = 0.0;
+            const int64_t base = static_cast<int64_t>(t) * hop_length - frame_pad;
+            const int64_t n    = static_cast<int64_t>(n_samples);
+            double        sum  = 0.0;
             for (int i = 0; i < win_length; ++i) {
-                const float v                   = pcm[base + i] * upscale;
+                int64_t index = base + i;
+                // Inclusive reflection: sample -1 maps to 0 and N maps to N-1.
+                if (index < 0) {
+                    index = -index - 1;
+                } else if (index >= n) {
+                    index = 2 * n - 1 - index;
+                }
+                const float v                   = pcm[index] * upscale;
                 frame_f[static_cast<size_t>(i)] = v;
                 sum += v;
             }
@@ -186,7 +221,7 @@ int KaldiFbankFrontend::compute(const float *        pcm,
                 frame_f[static_cast<size_t>(i)] -= mean;
             }
 
-            // Step 3-4: backward kaldi preemphasis fused with Hamming window.
+            // Step 3-4: backward kaldi preemphasis fused with the analysis window.
             for (int i = win_length - 1; i >= 1; --i) {
                 frame_f[static_cast<size_t>(i)] =
                     (frame_f[static_cast<size_t>(i)] - kPreemphasis * frame_f[static_cast<size_t>(i - 1)]) *
@@ -220,6 +255,11 @@ int KaldiFbankFrontend::compute(const float *        pcm,
         worker(0);
     } else {
         run_on_threads(workers, worker);
+    }
+
+    if (lfr_m == 1 && lfr_n == 1 && !params_.apply_cmvn) {
+        out_features = std::move(mel);
+        return T_frames;
     }
 
     // Step 9: LFR stacking. Mirrors funasr.frontends.wav_frontend.apply_lfr.

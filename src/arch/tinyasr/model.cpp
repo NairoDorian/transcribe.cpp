@@ -454,11 +454,14 @@ namespace {
 
 // Full-context attention is quadratic in the length: up to 35 s runs whole
 // (the 30 s training window plus headroom), longer audio in pieces.
-constexpr int k_max_whole_samples = 35 * 16000;
-constexpr int k_piece_samples     = 30 * 16000;
-constexpr int k_piece_cut_window  = 10 * 16000;  // look for the pause in the piece's last 10 s
-constexpr int k_dump_single       = -1;
-constexpr int k_dump_none         = -2;
+constexpr int   k_max_whole_samples  = 35 * 16000;
+constexpr int   k_piece_samples      = 30 * 16000;
+// The planner stops at the first 50 ms below this level, else takes the
+// quietest. Low enough that the closure of a consonant is not a pause.
+constexpr float k_piece_silence_dbfs = -60.0f;
+constexpr int   k_piece_cut_window   = 10 * 16000;  // look for the pause in the piece's last 10 s
+constexpr int   k_dump_single        = -1;
+constexpr int   k_dump_none          = -2;
 
 // Features and encoder of one piece. On success g.output holds
 // [encoder width, frames]. `dump`: k_dump_*, or the batch slot.
@@ -559,7 +562,8 @@ transcribe_status run_one(transcribe_session &          s,
     std::vector<chunking::AudioChunkSpan> spans(1);
     spans[0].valid_samples = n_samples;
     if (n_samples > k_max_whole_samples) {
-        spans = chunking::plan_quiet_energy_audio_chunks(pcm, n_samples, k_piece_samples, k_piece_cut_window);
+        spans = chunking::plan_quiet_energy_audio_chunks(pcm, n_samples, k_piece_samples, k_piece_cut_window,
+                                                         k_piece_silence_dbfs);
     }
     std::vector<Emission> out;
     std::vector<Emission> piece_out;

@@ -172,10 +172,12 @@ int best_token(const Weights &     w,
         if (dump) {
             dump_row("dec.logits_raw", logits, vocab);
         }
-        if (boost != nullptr) {
+        int best = static_cast<int>(std::max_element(logits, logits + vocab) - logits);
+        if (boost != nullptr && best != 0) {
             boost->apply(boost_state, logits, vocab, 0);
+            best = static_cast<int>(std::max_element(logits + 1, logits + vocab) - logits);
         }
-        return static_cast<int>(std::max_element(logits, logits + vocab) - logits);
+        return best;
     }
 
     // Shared ids plus the language's own token block; when the pack has an
@@ -229,21 +231,29 @@ int best_token(const Weights &     w,
             }
         }
     }
-    if (boost != nullptr) {
-        // Rows outside the merged ranges hold stale values, never read below.
-        boost->apply(boost_state, logits, vocab, 0);
-    }
-    int best_index = -1;
-    for (int i = 0; i < n_merged; ++i) {
-        if (merged[i].end <= merged[i].start) {
-            continue;
+    const auto best_from = [&](int first) {
+        int best_index = -1;
+        for (int i = 0; i < n_merged; ++i) {
+            const int start = std::max(merged[i].start, first);
+            if (merged[i].end <= start) {
+                continue;
+            }
+            const float * best = std::max_element(logits + start, logits + merged[i].end);
+            if (best_index < 0 || *best > logits[best_index]) {
+                best_index = static_cast<int>(best - logits);
+            }
         }
-        const float * best = std::max_element(logits + merged[i].start, logits + merged[i].end);
-        if (best_index < 0 || *best > logits[best_index]) {
-            best_index = static_cast<int>(best - logits);
-        }
+        return std::max(best_index, 0);
+    };
+    // The model alone decides between blank and a token; the vocabulary only
+    // re-ranks the tokens, so it cannot write words over silence. Rows outside
+    // the merged ranges hold stale values, never read.
+    const int best_index = best_from(0);
+    if (boost == nullptr || best_index == 0) {
+        return best_index;
     }
-    return best_index < 0 ? 0 : best_index;
+    boost->apply(boost_state, logits, vocab, 0);
+    return best_from(1);
 }
 
 void init_state(const Config & cfg, DecoderState & state) {

@@ -301,16 +301,22 @@ transcribe_status zap_decode_chunk(const ZapConfig &       cfg,
             logits[static_cast<size_t>(id)] =
                 host_dot(hw.out_w + static_cast<size_t>(id) * dim, joint, dim) + hw.out_b[id];
         }
-        if (boost != nullptr) {
-            boost->apply(st.boost, logits.data(), cfg.vocab, cfg.blank);
-        }
-        int   best_id  = 0;
-        float best_val = -1e30f;
-        for (int id : allowed) {
-            if (logits[static_cast<size_t>(id)] > best_val) {
-                best_val = logits[static_cast<size_t>(id)];
-                best_id  = id;
+        const auto best_from = [&](int first) {
+            int   best     = 0;
+            float best_val = -1e30f;
+            for (int id : allowed) {
+                if (id >= first && logits[static_cast<size_t>(id)] > best_val) {
+                    best_val = logits[static_cast<size_t>(id)];
+                    best     = id;
+                }
             }
+            return best;
+        };
+        // As in decoder.cpp: the vocabulary re-ranks tokens, never blank.
+        int best_id = best_from(0);
+        if (boost != nullptr && best_id != cfg.blank) {
+            boost->apply(st.boost, logits.data(), cfg.vocab, cfg.blank);
+            best_id = best_from(1);
         }
         const int start = best_id == cfg.blank ? 1 : 0;
         int       step  = start;

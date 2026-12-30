@@ -155,7 +155,7 @@ Formatting rules:
   scripts/ci/clang-format.sh --check    # verify only, no changes
   ```
 
-  It wraps clang-format `22.1.5` (fetched via `uvx`) against the root
+  It wraps clang-format `23.1.8` (fetched via `uvx`) against the root
   `.clang-format`, a profile based on llama.cpp's. The version is pinned in the
   script so local output matches CI byte-for-byte; bump it there and reformat
   the tree in the same commit.

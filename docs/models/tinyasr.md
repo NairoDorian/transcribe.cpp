@@ -38,11 +38,15 @@ The Rust crate `transcribe-cpp` builds every family by default, this one
 included; a build with `minimal-multilingual` needs
 `TRANSCRIBE_MODELS="parakeet;granite;qwen3_asr;tinyasr"` instead. Then:
 
-1. put `tinyasr-<pack>-<quant>.gguf` with the other models;
-2. load it with the CPU backend, whatever the other engines use;
-3. set the language to exactly one code of the pack. An "auto" setting has to be
-   resolved to a language before the call;
-4. stream as with Parakeet. `enable_vad = false` is fine.
+1. put `tinyasr-<pack>-<quant>.gguf` in its models folder, where it finds GGUF
+   files by itself and reads their languages;
+2. set this model's own backend to CPU. With a GPU accelerator chosen for all
+   models and no override, the load is refused with `TRANSCRIBE_ERR_BACKEND`;
+3. choose one language of the pack. The app already turns "auto" into a concrete
+   language for models that cannot detect one.
+
+FreeSpeech takes the library from the fork's `main`, so all this holds only
+once this branch is there and its lock file has moved.
 
 ## Turn it on in Noodle
 

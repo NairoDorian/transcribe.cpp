@@ -25,7 +25,7 @@ and ggml nothing newer than 1.3.0.
 - **Vocabulary:** Parakeet's term tokenization is now
   `prompting::boost_phrases`, shared (`48be273c`).
 - **Dependencies:** Rust, npm (`koffi` 3.6.0) and Python locks (`df9bbab1`),
-  27 of the 28 reference environments that can be locked (`cb5e3282`).
+  28 of the 29 reference environments, all but `cohere_v2` (`cb5e3282`).
 
 ## 2026-12-26 — fork audit bug fixes and regression tests
 

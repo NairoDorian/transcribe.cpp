@@ -1,13 +1,12 @@
 #pragma once
 
+#include "decoder.h"
 #include "transcribe.h"
 #include "zap_meta.h"
 
 #include <cstdint>
 #include <string>
 #include <vector>
-
-struct transcribe_session;
 
 namespace transcribe {
 class Tokenizer;
@@ -21,12 +20,14 @@ constexpr int k_zap_decoder_dim = 512;
 constexpr int k_zap_max_context = 16;
 
 struct ZapDecodeState {
-    int   window[k_zap_max_context] = {};
-    float dec_out[512]              = {};
-    float dec_proj[512]             = {};
-    int   skip                      = 0;
-    bool  started                   = false;
-    bool  dumped_probe              = false;
+    int     window[k_zap_max_context] = {};
+    float   dec_out[512]              = {};
+    float   dec_proj[512]             = {};
+    int     skip                      = 0;
+    int     boost                     = PhraseBoost::root;
+    int64_t base                      = 0;  // frames consumed before this chunk
+    bool    started                   = false;
+    bool    dumped_probe              = false;
 };
 
 struct ZapHostWeights {
@@ -51,12 +52,8 @@ struct ZapHostWeights {
     int                               context     = 0;
     int                               dec_conv2_k = 0;
     int                               k1          = 0;
-    std::vector<std::vector<uint8_t>> allowed_masks;  // [n_langs][vocab]
+    std::vector<std::vector<int32_t>> allowed;  // per language row: the token ids it may emit, ascending
 };
-
-// Build per-language allowed-token masks (shared/per-language blocks plus
-// optional stt.tinyasr.own.<row> exclusive-character filtering).
-void zap_build_allowed_masks(const ZapConfig & cfg, const Tokenizer & tok, std::vector<std::vector<uint8_t>> & out);
 
 // Bind host float pointers from the prepared Weights map.
 transcribe_status zap_prepare_decoder(const Weights &   w,
@@ -66,23 +63,23 @@ transcribe_status zap_prepare_decoder(const Weights &   w,
 
 void zap_decode_state_init(const ZapConfig & cfg, int lang, ZapDecodeState & st);
 
-transcribe_status zap_decode_chunk(const ZapConfig &      cfg,
-                                   const ZapHostWeights & hw,
-                                   const float *          encoded,
-                                   int                    frames,
-                                   int                    lang,
-                                   transcribe_session *   session,
-                                   ZapDecodeState &       st,
-                                   std::vector<int32_t> & ids);
+transcribe_status zap_decode_chunk(const ZapConfig &       cfg,
+                                   const ZapHostWeights &  hw,
+                                   const float *           encoded,
+                                   int                     frames,
+                                   int                     lang,
+                                   SessionCore *           session,
+                                   const PhraseBoost *     boost,
+                                   ZapDecodeState &        st,
+                                   std::vector<Emission> & out);
 
-transcribe_status zap_decode(const ZapConfig &      cfg,
-                             const ZapHostWeights & hw,
-                             const float *          encoded,
-                             int                    frames,
-                             int                    lang,
-                             transcribe_session *   session,
-                             std::vector<int32_t> & ids);
-
-std::string zap_render(const Tokenizer & tokenizer, const std::vector<int32_t> & ids);
+transcribe_status zap_decode(const ZapConfig &       cfg,
+                             const ZapHostWeights &  hw,
+                             const float *           encoded,
+                             int                     frames,
+                             int                     lang,
+                             SessionCore *           session,
+                             const PhraseBoost *     boost,
+                             std::vector<Emission> & out);
 
 }  // namespace transcribe::tinyasr

@@ -1,20 +1,8 @@
 #include "zap_decoder.h"
 
 #include "transcribe-debug.h"
-#include "transcribe-session.h"
 #include "transcribe-tokenizer.h"
 #include "weights.h"
-
-#if TRANSCRIBE_HAS_BLAS
-#    ifdef __APPLE__
-#        if defined(__MAC_13_3) && __MAC_OS_X_VERSION_MIN_REQUIRED >= __MAC_13_3 && !defined(ACCELERATE_NEW_LAPACK)
-#            define ACCELERATE_NEW_LAPACK
-#        endif
-#        include <Accelerate/Accelerate.h>
-#    else
-#        include <cblas.h>
-#    endif
-#endif
 
 #include <algorithm>
 #include <cmath>
@@ -26,24 +14,6 @@ namespace transcribe::tinyasr {
 namespace {
 
 constexpr int durations = 5;
-
-void linear(const float * matrix, const float * bias, const float * x, float * y, int in_dim, int out_dim) {
-#if TRANSCRIBE_HAS_BLAS
-    if (bias) {
-        std::copy_n(bias, out_dim, y);
-    }
-    cblas_sgemv(CblasRowMajor, CblasNoTrans, out_dim, in_dim, 1.0f, matrix, in_dim, x, 1, bias ? 1.0f : 0.0f, y, 1);
-#else
-    for (int i = 0; i < out_dim; ++i) {
-        const float * row = matrix + static_cast<size_t>(i) * in_dim;
-        float         sum = bias ? bias[i] : 0.0f;
-        for (int j = 0; j < in_dim; ++j) {
-            sum += row[j] * x[j];
-        }
-        y[i] = sum;
-    }
-#endif
-}
 
 float sigmoid(float x) {
     return 1.0f / (1.0f + std::exp(-x));
@@ -106,7 +76,7 @@ void predictor_step(const ZapHostWeights & hw, int lang, ZapDecodeState & st) {
                 }
             }
             float in_out[512];
-            linear(hw.conv2_in_w, hw.conv2_in_b, c2.data(), in_out, dim, dim);
+            host_linear(hw.conv2_in_w, hw.conv2_in_b, c2.data(), in_out, dim, dim);
             float v[256], g[256];
             std::copy_n(in_out, 256, v);
             std::copy_n(in_out + 256, 256, g);
@@ -115,7 +85,7 @@ void predictor_step(const ZapHostWeights & hw, int lang, ZapDecodeState & st) {
                 act[i] = v[i] * (g[i] * sigmoid(g[i]));
             }
             float out2[512];
-            linear(hw.conv2_out_w, nullptr, act, out2, dim / 2, dim);
+            host_linear(hw.conv2_out_w, nullptr, act, out2, dim, dim / 2);
             const float * aligned = h1.data() + static_cast<size_t>(align_t) * dim;
             for (int i = 0; i < dim; ++i) {
                 dec[i] = aligned[i] + hw.conv2_gate * out2[i];
@@ -136,7 +106,7 @@ void predictor_step(const ZapHostWeights & hw, int lang, ZapDecodeState & st) {
             st.dec_out[i] += ld[i];
         }
     }
-    linear(hw.dec_proj_w, hw.dec_proj_b, st.dec_out, st.dec_proj, dim, dim);
+    host_linear(hw.dec_proj_w, hw.dec_proj_b, st.dec_out, st.dec_proj, dim, dim);
 }
 
 bool token_allowed(const ZapConfig & cfg, int lang, int id) {
@@ -184,9 +154,9 @@ std::vector<uint32_t> utf8_codepoints(const std::string & s) {
     return out;
 }
 
-}  // namespace
-
-void zap_build_allowed_masks(const ZapConfig & cfg, const Tokenizer & tok, std::vector<std::vector<uint8_t>> & out) {
+// Per-language allowed tokens: shared and own blocks, less the pieces that
+// hold a character exclusive to another language (stt.tinyasr.own.<row>).
+void build_allowed_masks(const ZapConfig & cfg, const Tokenizer & tok, std::vector<std::vector<uint8_t>> & out) {
     out.assign(static_cast<size_t>(cfg.n_langs), std::vector<uint8_t>(static_cast<size_t>(cfg.vocab), 0));
     for (int r = 0; r < cfg.n_langs; ++r) {
         for (int id = 0; id < cfg.vocab; ++id) {
@@ -231,6 +201,8 @@ void zap_build_allowed_masks(const ZapConfig & cfg, const Tokenizer & tok, std::
     }
 }
 
+}  // namespace
+
 transcribe_status zap_prepare_decoder(const Weights &   w,
                                       const ZapConfig & cfg,
                                       const Tokenizer & tok,
@@ -257,7 +229,17 @@ transcribe_status zap_prepare_decoder(const Weights &   w,
     hw.dur_w       = w.host("joiner.duration_linear.weight");
     hw.dur_b       = w.host("joiner.duration_linear.bias");
     hw.lang_dec_w  = w.host("lang_dec.weight");
-    zap_build_allowed_masks(cfg, tok, hw.allowed_masks);
+    std::vector<std::vector<uint8_t>> masks;
+    build_allowed_masks(cfg, tok, masks);
+    for (const auto & mask : masks) {
+        std::vector<int32_t> ids;
+        for (int id = 0; id < cfg.vocab; ++id) {
+            if (mask[static_cast<size_t>(id)]) {
+                ids.push_back(id);
+            }
+        }
+        hw.allowed.push_back(std::move(ids));
+    }
     return TRANSCRIBE_OK;
 }
 
@@ -271,76 +253,64 @@ void zap_decode_state_init(const ZapConfig & cfg, int lang, ZapDecodeState & st)
     (void) lang;
 }
 
-transcribe_status zap_decode_chunk(const ZapConfig &      cfg,
-                                   const ZapHostWeights & hw,
-                                   const float *          encoded,
-                                   int                    frames,
-                                   int                    lang,
-                                   transcribe_session *   session,
-                                   ZapDecodeState &       st,
-                                   std::vector<int32_t> & ids) {
+transcribe_status zap_decode_chunk(const ZapConfig &       cfg,
+                                   const ZapHostWeights &  hw,
+                                   const float *           encoded,
+                                   int                     frames,
+                                   int                     lang,
+                                   SessionCore *           session,
+                                   const PhraseBoost *     boost,
+                                   ZapDecodeState &        st,
+                                   std::vector<Emission> & out) {
+    if (lang < 0 || lang >= static_cast<int>(hw.allowed.size())) {
+        return TRANSCRIBE_ERR_INVALID_ARG;
+    }
     if (!st.started) {
         predictor_step(hw, lang, st);
         st.started = true;
     }
-    const int            dim = k_zap_decoder_dim;
-    float                acoustic[512];
-    float                joint[512];
-    float                duration[durations];
-    int                  repeats = 0;
-    int                  frame   = st.skip;
-    std::vector<int32_t> allowed;
-    allowed.reserve(static_cast<size_t>(cfg.vocab));
-    if (!hw.allowed_masks.empty() && lang >= 0 && lang < static_cast<int>(hw.allowed_masks.size())) {
-        for (int id = 0; id < cfg.vocab; ++id) {
-            if (hw.allowed_masks[static_cast<size_t>(lang)][static_cast<size_t>(id)]) {
-                allowed.push_back(id);
-            }
-        }
-    } else {
-        for (int id = 0; id < cfg.vocab; ++id) {
-            if (token_allowed(cfg, lang, id)) {
-                allowed.push_back(id);
-            }
-        }
-    }
+    const int                    dim = k_zap_decoder_dim;
+    float                        acoustic[512];
+    float                        joint[512];
+    float                        duration[durations];
+    int                          repeats = 0;
+    int                          frame   = st.skip;
+    const std::vector<int32_t> & allowed = hw.allowed[static_cast<size_t>(lang)];
+    // Rows of tokens the language may not emit are neither computed nor read.
+    std::vector<float>           logits(static_cast<size_t>(cfg.vocab));
     while (frame < frames) {
         if (session && session->poll_abort()) {
             return TRANSCRIBE_ERR_ABORTED;
         }
-        linear(hw.enc_proj_w, hw.enc_proj_b, encoded + static_cast<size_t>(frame) * dim, acoustic, dim, dim);
+        if (repeats == 0) {
+            host_linear(hw.enc_proj_w, hw.enc_proj_b, encoded + static_cast<size_t>(frame) * dim, acoustic, dim, dim);
+        }
         for (int i = 0; i < dim; ++i) {
             joint[i] = std::tanh(acoustic[i] + st.dec_proj[i]);
+        }
+        host_linear(hw.dur_w, hw.dur_b, joint, duration, durations, dim);
+        if (!st.dumped_probe && session && debug::enabled()) {
+            dump_row("dec.token_emb", hw.embedding + static_cast<size_t>(cfg.blank) * dim, dim);
+            dump_row("dec.out_before_head", st.dec_out, dim);
+            host_linear(hw.out_w, hw.out_b, joint, logits.data(), cfg.vocab, dim);
+            dump_row("dec.logits_raw", logits.data(), cfg.vocab);
+            dump_row("dec.duration", duration, durations);
+            st.dumped_probe = true;
+        }
+        for (int id : allowed) {
+            logits[static_cast<size_t>(id)] =
+                host_dot(hw.out_w + static_cast<size_t>(id) * dim, joint, dim) + hw.out_b[id];
+        }
+        if (boost != nullptr) {
+            boost->apply(st.boost, logits.data(), cfg.vocab, cfg.blank);
         }
         int   best_id  = 0;
         float best_val = -1e30f;
         for (int id : allowed) {
-            const float * row = hw.out_w + static_cast<size_t>(id) * dim;
-            float         v   = hw.out_b ? hw.out_b[id] : 0.0f;
-            for (int i = 0; i < dim; ++i) {
-                v += row[i] * joint[i];
-            }
-            if (v > best_val) {
-                best_val = v;
+            if (logits[static_cast<size_t>(id)] > best_val) {
+                best_val = logits[static_cast<size_t>(id)];
                 best_id  = id;
             }
-        }
-        linear(hw.dur_w, hw.dur_b, joint, duration, dim, durations);
-        if (!st.dumped_probe && session && debug::enabled()) {
-            dump_row("dec.token_emb", hw.embedding + static_cast<size_t>(cfg.blank) * dim, dim);
-            dump_row("dec.out_before_head", st.dec_out, dim);
-            std::vector<float> logits(static_cast<size_t>(cfg.vocab));
-            for (int id = 0; id < cfg.vocab; ++id) {
-                const float * row = hw.out_w + static_cast<size_t>(id) * dim;
-                float         v   = hw.out_b ? hw.out_b[id] : 0.0f;
-                for (int i = 0; i < dim; ++i) {
-                    v += row[i] * joint[i];
-                }
-                logits[static_cast<size_t>(id)] = v;
-            }
-            dump_row("dec.logits_raw", logits.data(), cfg.vocab);
-            dump_row("dec.duration", duration, durations);
-            st.dumped_probe = true;
         }
         const int start = best_id == cfg.blank ? 1 : 0;
         int       step  = start;
@@ -350,7 +320,10 @@ transcribe_status zap_decode_chunk(const ZapConfig &      cfg,
             }
         }
         if (best_id != cfg.blank) {
-            ids.push_back(best_id);
+            out.push_back({ best_id, std::max(step, 1), st.base + frame });
+            if (boost != nullptr) {
+                st.boost = boost->next(st.boost, best_id);
+            }
             for (int i = 0; i + 1 < hw.context; ++i) {
                 st.window[i] = st.window[i + 1];
             }
@@ -366,33 +339,22 @@ transcribe_status zap_decode_chunk(const ZapConfig &      cfg,
         }
     }
     st.skip = frame - frames;
+    st.base += frames;
     return TRANSCRIBE_OK;
 }
 
-transcribe_status zap_decode(const ZapConfig &      cfg,
-                             const ZapHostWeights & hw,
-                             const float *          encoded,
-                             int                    frames,
-                             int                    lang,
-                             transcribe_session *   session,
-                             std::vector<int32_t> & ids) {
-    ids.clear();
+transcribe_status zap_decode(const ZapConfig &       cfg,
+                             const ZapHostWeights &  hw,
+                             const float *           encoded,
+                             int                     frames,
+                             int                     lang,
+                             SessionCore *           session,
+                             const PhraseBoost *     boost,
+                             std::vector<Emission> & out) {
+    out.clear();
     ZapDecodeState st;
     zap_decode_state_init(cfg, lang, st);
-    return zap_decode_chunk(cfg, hw, encoded, frames, lang, session, st, ids);
-}
-
-std::string zap_render(const Tokenizer & tokenizer, const std::vector<int32_t> & ids) {
-    std::vector<int> pieces;
-    for (int id : ids) {
-        if (id < 3 || id == 12) {  // specials + EOU marker
-            continue;
-        }
-        pieces.push_back(id);
-    }
-    std::string  text  = tokenizer.decode(pieces.data(), static_cast<int>(pieces.size()));
-    const size_t start = text.find_first_not_of(' ');
-    return start == std::string::npos ? std::string() : text.substr(start, text.find_last_not_of(' ') - start + 1);
+    return zap_decode_chunk(cfg, hw, encoded, frames, lang, session, boost, st, out);
 }
 
 }  // namespace transcribe::tinyasr

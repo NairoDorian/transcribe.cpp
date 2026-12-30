@@ -349,6 +349,11 @@ transcribe_status read_header(const gguf_context * gguf, Tokenizer & tok, Config
         }
     }
 
+    if (const auto st = read_optional_bool_kv(gguf, "stt.tinyasr.has_eou_head", "tinyasr", false, config.turn_head);
+        st != TRANSCRIBE_OK) {
+        return st;
+    }
+
     std::vector<int> encoder_dim;
     std::vector<int> num_layers;
     std::vector<int> downsample_factor;
@@ -454,7 +459,8 @@ transcribe_status read_header(const gguf_context * gguf, Tokenizer & tok, Config
 transcribe_status Weights::prepare_decoder() {
     decoder_f32.clear();
     for (const auto & [name, t] : tensors) {
-        if (name.rfind("decoder.", 0) != 0 && name.rfind("joiner.", 0) != 0 && name.rfind("lang_dec.", 0) != 0) {
+        if (name.rfind("decoder.", 0) != 0 && name.rfind("joiner.", 0) != 0 && name.rfind("lang_dec.", 0) != 0 &&
+            name.rfind("eou_head.", 0) != 0) {
             continue;
         }
         if (!t->data || !ggml_is_contiguous(t)) {
@@ -620,6 +626,18 @@ transcribe_status build_weights(ggml_context * ctx, Weights & weights) {
     } else if (ggml_get_tensor(ctx, "joiner.duration_linear.bias") != nullptr) {
         log_msg(TRANSCRIBE_LOG_LEVEL_ERROR, "tinyasr: partial duration head tensor set");
         return TRANSCRIBE_ERR_GGUF;
+    }
+    if (cfg.turn_head) {
+        GET_F32("eou_head.pos", k_turn_hidden, k_turn_frames);
+        GET_F32("eou_head.att.weight", k_turn_hidden, 1);
+        GET_F32("eou_head.e.0.weight", cfg.encoder_width, k_turn_hidden);
+        GET_F32("eou_head.e.0.bias", k_turn_hidden);
+        GET_F32("eou_head.d.0.weight", cfg.decoder_dim, k_turn_predictor);
+        GET_F32("eou_head.d.0.bias", k_turn_predictor);
+        GET_F32("eou_head.out.0.weight", 2 * k_turn_hidden + k_turn_predictor, k_turn_hidden);
+        GET_F32("eou_head.out.0.bias", k_turn_hidden);
+        GET_F32("eou_head.out.2.weight", k_turn_hidden, 1);
+        GET_F32("eou_head.out.2.bias", 1);
     }
     return TRANSCRIBE_OK;
 }

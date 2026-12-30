@@ -1,5 +1,6 @@
 // Public ABI only. Expected text and token counts from the F32 CPU reference.
 #include "transcribe.h"
+#include "transcribe/turn.h"
 #include "wav.h"
 
 #include <algorithm>
@@ -43,6 +44,23 @@ constexpr Sample samples[] = {
       "повідомлення про жодні шкоди."                                                                              },
 };
 
+// Words cover the text in order, on a clock that never runs back.
+void check_words(const transcribe_session * session, int64_t duration_ms) {
+    std::string joined;
+    int64_t     last = 0;
+    CHECK(transcribe_n_words(session) > 0);
+    for (int i = 0; i < transcribe_n_words(session); ++i) {
+        transcribe_word word;
+        transcribe_word_init(&word);
+        CHECK(transcribe_get_word(session, i, &word) == TRANSCRIBE_OK);
+        CHECK(word.t0_ms >= last && word.t1_ms >= word.t0_ms && word.t1_ms <= duration_ms + 1);
+        CHECK(word.text && word.text[0] != '\0' && word.n_tokens > 0);
+        last = word.t0_ms;
+        joined += (i ? " " : "") + std::string(word.text);
+    }
+    CHECK(joined == transcribe_full_text(session));
+}
+
 void check_sample(transcribe_session * session, const Sample & sample, const float * pcm, int n) {
     transcribe_run_params params;
     transcribe_run_params_init(&params);
@@ -57,9 +75,9 @@ void check_sample(transcribe_session * session, const Sample & sample, const flo
     std::fprintf(stderr, "%s: %s\n", sample.file, text);
     CHECK(std::strcmp(text, sample.text) == 0);
     CHECK(!transcribe_was_truncated(session));
-    CHECK(transcribe_returned_timestamp_kind(session) == TRANSCRIBE_TIMESTAMPS_NONE);
+    CHECK(transcribe_returned_timestamp_kind(session) == TRANSCRIBE_TIMESTAMPS_TOKEN);
     CHECK(transcribe_n_segments(session) == 1);
-    CHECK(transcribe_n_words(session) == 0);
+    check_words(session, static_cast<int64_t>(n) / 16);
     CHECK(transcribe_n_tokens(session) == sample.tokens);
     transcribe_token token;
     transcribe_token_init(&token);
@@ -105,6 +123,7 @@ void check_stream(transcribe_session * session, const std::vector<float> & audio
     CHECK(update.is_final && update.buffered_ms == 0 && update.audio_committed_ms == update.input_received_ms);
     CHECK(transcribe_stream_n_committed_tokens(session) == transcribe_n_tokens(session));
     CHECK(transcribe_stream_n_committed_segments(session) == 1);
+    CHECK(transcribe_stream_n_committed_words(session) == transcribe_n_words(session));
     // Greedy streaming has different punctuation from the full-context pass.
     const char * expected =
         "В различных местах Рима были установлены большие телевизионные экраны с помощью которых "
@@ -205,9 +224,7 @@ int main() {
     const int     n[]   = { static_cast<int>(audio[0].size()), static_cast<int>(audio[1].size()) };
     params.language     = "de";
     CHECK(transcribe_run(session, pcm[0], n[0], &params) == TRANSCRIBE_ERR_UNSUPPORTED_LANGUAGE);
-    params.language   = "en";
-    params.timestamps = TRANSCRIBE_TIMESTAMPS_SEGMENT;
-    CHECK(transcribe_run(session, pcm[0], n[0], &params) == TRANSCRIBE_ERR_UNSUPPORTED_TIMESTAMPS);
+    params.language = "en";
     CHECK(std::strcmp(transcribe_full_text(session), samples[3].text) == 0);
 
     // A shared English hint must match the no-hint JFK run and explicit English on FLEURS.
@@ -218,6 +235,40 @@ int main() {
         CHECK(transcribe_batch_status(session, i) == TRANSCRIBE_OK);
         CHECK(std::strcmp(transcribe_batch_full_text(session, i), samples[i].text) == 0);
     }
+    // Longer than one full-context window: cut in the pauses, timed whole.
+    std::vector<float> longer;
+    while (longer.size() <= 36 * 16000) {
+        longer.insert(longer.end(), audio[0].begin(), audio[0].end());
+        longer.insert(longer.end(), 16000, 0.0f);
+    }
+    CHECK(transcribe_run(session, longer.data(), static_cast<int>(longer.size()), &params) == TRANSCRIBE_OK);
+    CHECK(transcribe_n_segments(session) >= 2);
+    check_words(session, static_cast<int64_t>(longer.size()) / 16);
+
+    // The end-of-turn head, when the file carries it: a probability, and lower
+    // for a sentence cut in the middle than for the finished one.
+    auto * model = const_cast<transcribe_model *>(transcribe_get_model(session));
+    if ((transcribe_model_roles(model) & TRANSCRIBE_ROLE_TURN) != 0) {
+        transcribe_turn_session * turn = nullptr;
+        CHECK(transcribe_turn_session_init(model, nullptr, &turn) == TRANSCRIBE_OK);
+        if (turn) {
+            std::vector<float> whole(audio[0]);
+            std::vector<float> half(audio[0].begin(), audio[0].begin() + static_cast<ptrdiff_t>(audio[0].size() / 2));
+            whole.insert(whole.end(), 3840, 0.0f);
+            half.insert(half.end(), 3840, 0.0f);
+            transcribe_turn_result ended, cut;
+            transcribe_turn_result_init(&ended);
+            transcribe_turn_result_init(&cut);
+            CHECK(transcribe_turn_run(turn, whole.data(), static_cast<int>(whole.size()), nullptr) == TRANSCRIBE_OK);
+            CHECK(transcribe_turn_get_result(turn, &ended) == TRANSCRIBE_OK);
+            CHECK(transcribe_turn_run(turn, half.data(), static_cast<int>(half.size()), nullptr) == TRANSCRIBE_OK);
+            CHECK(transcribe_turn_get_result(turn, &cut) == TRANSCRIBE_OK);
+            std::fprintf(stderr, "end of turn: whole %.3f, cut %.3f\n", ended.p, cut.p);
+            CHECK(ended.p > cut.p && ended.p <= 1.0f && cut.p >= 0.0f);
+            transcribe_turn_session_free(turn);
+        }
+    }
+
     // Invalid inputs affect their own slots. A valid, very short clip
     // exercises the one-frame encoder and overlapping convolution edges.
     std::vector<float> silence(1360);

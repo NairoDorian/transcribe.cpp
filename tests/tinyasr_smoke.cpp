@@ -49,8 +49,10 @@ int main() {
     transcribe_capabilities_init(&caps);
     CHECK(transcribe_model_get_capabilities(model, &caps) == TRANSCRIBE_OK);
     CHECK(caps.native_sample_rate == 16000);
-    CHECK(caps.max_audio_ms == 35000);
-    CHECK(caps.max_timestamp_kind == TRANSCRIBE_TIMESTAMPS_NONE);
+    CHECK(caps.max_audio_ms == 0);
+    CHECK(caps.max_timestamp_kind == TRANSCRIBE_TIMESTAMPS_TOKEN);
+    CHECK(transcribe_model_roles(model) == TRANSCRIBE_ROLE_ASR);
+    CHECK(transcribe_model_supports(model, TRANSCRIBE_FEATURE_VOCABULARY));
     CHECK(!caps.supports_translate && caps.supports_streaming && !caps.supports_language_detect);
     CHECK(caps.n_languages == 3 && caps.languages);
     if (caps.n_languages == 3 && caps.languages) {
@@ -62,10 +64,8 @@ int main() {
     transcribe_session * session = nullptr;
     CHECK(transcribe_session_init(model, nullptr, &session) == TRANSCRIBE_OK);
     if (session) {
-        const std::vector<float> pcm(35 * 16000 + 1);
+        const std::vector<float> pcm(1359);
         CHECK(transcribe_run(session, pcm.data(), 1359, nullptr) == TRANSCRIBE_ERR_INPUT_TOO_SHORT);
-        CHECK(transcribe_run(session, pcm.data(), static_cast<int>(pcm.size()), nullptr) ==
-              TRANSCRIBE_ERR_INPUT_TOO_LONG);
         CHECK(transcribe_stream_begin(session, nullptr, nullptr) == TRANSCRIBE_OK);
         transcribe_stream_reset(session);
         transcribe_session_free(session);
@@ -93,6 +93,12 @@ int main() {
         }
     }
     transcribe_model_free(zap);
+
+    // The end-of-turn head adds the TURN role, and its tensors must be there.
+    transcribe_model * turn = load("arch_tinyasr_turn.gguf", true, TRANSCRIBE_OK);
+    CHECK(transcribe_model_roles(turn) == (TRANSCRIBE_ROLE_ASR | TRANSCRIBE_ROLE_TURN));
+    transcribe_model_free(turn);
+    transcribe_model_free(load("arch_tinyasr_turn.gguf", false, TRANSCRIBE_ERR_GGUF));
 
     transcribe_model_free(load("arch_tinyasr_bad_languages.gguf", true, TRANSCRIBE_ERR_GGUF));
     transcribe_model_free(load("arch_tinyasr_bad_blank.gguf", true, TRANSCRIBE_ERR_GGUF));

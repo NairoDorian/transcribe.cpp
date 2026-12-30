@@ -49,6 +49,7 @@ struct Config {
     int                      pos_dim            = 0;
     int                      blank              = 0;
     int                      encoder_width      = 0;
+    bool                     turn_head          = false;  // the pack carries eou_head.*
     std::vector<Stage>       stages;
     std::vector<std::string> languages;
 };
@@ -57,6 +58,11 @@ struct Config {
 // language rows; packs with at most 12 languages index the first rows.
 constexpr int k_durations = 5;
 constexpr int k_lang_rows = 16;
+
+// Fixed shape of the end-of-turn head (en-es-it-pt, en-ru-uk).
+constexpr int k_turn_frames    = 50;
+constexpr int k_turn_hidden    = 192;
+constexpr int k_turn_predictor = 96;
 
 struct Weights {
     Config config;

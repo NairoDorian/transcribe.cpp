@@ -62,8 +62,8 @@ transcribe_status step(TinyASRSession & s) {
     }
     const auto decode_start = ggml_time_us();
     s.t_encode_us += decode_start - encode_start;
-    auto st = decode_chunk(m.weights, ggml_get_data_f32(g.output), config.chunk / 2, state.language, &s, state.decoder,
-                           state.ids);
+    auto st = decode_chunk(m.weights, ggml_get_data_f32(g.output), config.chunk / 2, state.language, &s,
+                           state.boost.empty() ? nullptr : &state.boost, state.decoder, state.out);
     s.t_decode_us += ggml_time_us() - decode_start;
     if (st != TRANSCRIBE_OK) {
         return st;
@@ -142,7 +142,7 @@ transcribe_status zap_step_if_ready(TinyASRSession & s, bool final_mode, bool & 
     }
     const int t_out = (chunk + cfg.out_ds - 1) / cfg.out_ds;
     auto      dst   = zap_decode_chunk(cfg, m.zap_host, ggml_get_data_f32(g.output), t_out, state.language, &s,
-                                       state.zap_decoder, state.ids);
+                                       state.boost.empty() ? nullptr : &state.boost, state.zap_decoder, state.out);
     s.t_decode_us += ggml_time_us() - decode_start;
     if (dst != TRANSCRIBE_OK) {
         return dst;
@@ -157,6 +157,21 @@ transcribe_status zap_step_if_ready(TinyASRSession & s, bool final_mode, bool & 
     return TRANSCRIBE_OK;
 }
 
+// Publish what the stream has decoded, up to `committed` samples. The search
+// only appends, so all of it is final but the last word, which the next chunk
+// may still lengthen.
+void publish(TinyASRSession & s, int64_t committed, bool final) {
+    auto &      m     = *static_cast<TinyASRModel *>(s.model);
+    auto &      state = *s.stream;
+    const Piece whole{ state.out.size(), 0, committed / 16 };
+    populate(s, m.tok, state.out, { whole }, /*streaming=*/true);
+    const int words        = static_cast<int>(s.words.size());
+    s.n_committed_tokens   = static_cast<int>(s.tokens.size());
+    s.n_committed_words    = final ? words : std::max(0, words - 1);
+    s.n_committed_segments = final ? static_cast<int>(s.segments.size()) : 0;
+    ++s.stream_revision;
+}
+
 transcribe_status process_zap(TinyASRSession &           s,
                               const float *              pcm,
                               int                        count,
@@ -167,7 +182,7 @@ transcribe_status process_zap(TinyASRSession &           s,
     if (s.poll_abort()) {
         return TRANSCRIBE_ERR_ABORTED;
     }
-    const auto before = state.ids.size();
+    const auto before = state.out.size();
     if (!final) {
         if (count > 0) {
             state.pcm.insert(state.pcm.end(), pcm, pcm + count);
@@ -189,11 +204,8 @@ transcribe_status process_zap(TinyASRSession &           s,
     const int64_t committed     = final ? state.received : std::min<int64_t>(state.received, state.chunks * stride);
     s.stream_audio_input_us     = state.received * 1000 / 16;
     s.stream_audio_committed_us = committed * 1000 / 16;
-    if (state.ids.size() != before || final) {
-        populate(s, m.tok, state.ids, committed);
-        s.n_committed_tokens   = static_cast<int>(s.tokens.size());
-        s.n_committed_segments = final ? static_cast<int>(s.segments.size()) : 0;
-        ++s.stream_revision;
+    if (state.out.size() != before || final) {
+        publish(s, committed, final);
     }
     if (update) {
         update->input_received_ms  = state.received / 16;
@@ -216,7 +228,7 @@ transcribe_status process(TinyASRSession &           s,
     if (s.poll_abort()) {
         return TRANSCRIBE_ERR_ABORTED;
     }
-    const auto before = state.ids.size();
+    const auto before = state.out.size();
     if (!final) {
         state.received += count;
     }
@@ -237,14 +249,15 @@ transcribe_status process(TinyASRSession &           s,
         // Final framing uses rounded sample count, with reflected right
         // padding. Never let a feed boundary introduce an artificial edge.
         if (take == needed || (final && needed - take <= 200)) {
-            const auto completed = state.ids.size();
+            const auto completed = state.out.size();
             if (auto st = step(s); st != TRANSCRIBE_OK) {
                 if (st == TRANSCRIBE_ERR_ABORTED && completed > before) {
                     // A feed can span multiple chunks. Keep completed chunks
                     // readable, without advancing the last successful commit.
-                    state.ids.resize(completed);
-                    const auto end = std::min(state.received, state.chunks * stride);
-                    populate(s, static_cast<TinyASRModel *>(s.model)->tok, state.ids, end);
+                    state.out.resize(completed);
+                    const auto  end = std::min(state.received, state.chunks * stride);
+                    const Piece whole{ state.out.size(), 0, end / 16 };
+                    populate(s, m.tok, state.out, { whole }, /*streaming=*/true);
                     s.stream_tentative_text = s.full_text.substr(s.stream_raw_tentative_start_bytes);
                 }
                 return st;
@@ -255,11 +268,8 @@ transcribe_status process(TinyASRSession &           s,
     const int64_t committed     = final ? state.received : state.chunks * stride;
     s.stream_audio_input_us     = state.received * 1000 / 16;
     s.stream_audio_committed_us = committed * 1000 / 16;
-    if (state.ids.size() != before || final) {
-        populate(s, static_cast<TinyASRModel *>(s.model)->tok, state.ids, committed);
-        s.n_committed_tokens   = static_cast<int>(s.tokens.size());
-        s.n_committed_segments = final ? static_cast<int>(s.segments.size()) : 0;
-        ++s.stream_revision;
+    if (state.out.size() != before || final) {
+        publish(s, committed, final);
     }
     if (update) {
         update->input_received_ms  = state.received / 16;
@@ -285,7 +295,9 @@ transcribe_status stream_begin(transcribe_session *          session,
     s.stream     = std::make_unique<StreamState>();
     auto & state = *s.stream;
     state.pcm.reserve(static_cast<size_t>(stream_window(m.config) + hop));
-    state.language = language;
+    state.language  = language;
+    m.turn_language = language;
+    build_boost(m, language, params, state.boost);
     if (m.is_zap) {
         zap_stream_state_init(m.weights, m.zap_cfg, state.zap);
         zap_decode_state_init(m.zap_cfg, state.language, state.zap_decoder);

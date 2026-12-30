@@ -2931,6 +2931,12 @@ def _emit_tinyasr_fixtures(out_dir: Path) -> None:
     ]
     _write_tinyasr_sparse(out_dir / "arch_tinyasr_bad_shape.gguf", zip_kvs, bad_desc)
 
+    # A header that claims an end-of-turn head no tensor backs.
+    _write(
+        out_dir / "arch_tinyasr_turn.gguf",
+        _build_header(GGUF_MAGIC, [*zip_kvs, _pack_kv_bool("stt.tinyasr.has_eou_head", True)]),
+    )
+
     # Header-only invalid metadata variants (duplicate language tag / blank id).
     # Language row order is metadata-defined for all packs; a duplicate tag is
     # the invalid case the generalized loader rejects.

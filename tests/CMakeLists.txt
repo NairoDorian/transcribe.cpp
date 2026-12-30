@@ -818,6 +818,7 @@ set(TRANSCRIBE_FIXTURE_FILES
     ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/arch_tinyasr_bad_languages.gguf
     ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/arch_tinyasr_bad_blank.gguf
     ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/arch_tinyasr_bad_shape.gguf
+    ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/arch_tinyasr_turn.gguf
     ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/arch_tinyasr_zapformer.gguf
     ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/arch_tinyasr_bad_zap_context.gguf
     ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/arch_tinyasr_bad_zap_downsampling.gguf

@@ -53,9 +53,9 @@ int main() {
     transcribe_capabilities caps;
     transcribe_capabilities_init(&caps);
     CHECK(transcribe_model_get_capabilities(model, &caps) == TRANSCRIBE_OK);
-    CHECK(caps.native_sample_rate == 16000 && caps.max_audio_ms == 35000);
+    CHECK(caps.native_sample_rate == 16000 && caps.max_audio_ms == 0);
     CHECK(!caps.supports_translate && !caps.supports_language_detect && caps.supports_streaming);
-    CHECK(caps.max_timestamp_kind == TRANSCRIBE_TIMESTAMPS_NONE);
+    CHECK(caps.max_timestamp_kind == TRANSCRIBE_TIMESTAMPS_TOKEN);
     CHECK(caps.n_languages == 3 && caps.languages && std::strcmp(caps.languages[0], "en") == 0 &&
           std::strcmp(caps.languages[1], "ru") == 0 && std::strcmp(caps.languages[2], "uk") == 0);
 
@@ -63,7 +63,8 @@ int main() {
     CHECK(tiny->tok.n_tokens() == 3104 && tiny->tok.blank_id() == 0);
     CHECK(tiny->tok.is_control(12));  // v5tok end-of-utterance marker
     const auto & weights = tiny->weights;
-    CHECK(weights.tensors.size() == 794);
+    // The end-of-turn head adds 10 bound tensors when the converter found it.
+    CHECK(weights.tensors.size() == (tiny->config.turn_head ? 804u : 794u));
     check_shape(weights, "encoder_embed.conv.7.weight", 3, 3, 32, 128);
     check_shape(weights, "lang_embed.weight", 192, 16);
     check_shape(weights, "enc.3.2.attn.in_proj.weight", 512, 544);

@@ -26,6 +26,10 @@ and ggml nothing newer than 1.3.0.
   `prompting::boost_phrases`, shared (`48be273c`).
 - **Dependencies:** Rust, npm (`koffi` 3.6.0) and Python locks (`df9bbab1`),
   28 of the 29 reference environments, all but `cohere_v2` (`cb5e3282`).
+- **Releases:** `scripts/release/pack-windows.py` makes the fork's Windows
+  archives in upstream's layout ([README.md](README.md#a-release-of-this-fork)),
+  and `transcribe-cpp-sys` links one through `TRANSCRIBE_DIR`. TinyASR's licence
+  now also goes into the npm, Swift and CUDA 12 packages.
 
 ## 2026-12-26 — fork audit bug fixes and regression tests
 

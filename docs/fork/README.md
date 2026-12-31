@@ -302,6 +302,34 @@ Ship them with any binary.
   [../pipeline-benchmarks.md](../pipeline-benchmarks.md). Back-to-back suite
   runs drift by up to 18 % and are never cited as an A/B.
 
+## A release of this fork
+
+Upstream owns the version in `include/transcribe.h` (`0.6.0`), and the library
+says it too, so that every binding accepts it. A release of the fork adds its
+own part behind it, `0.6.0-fork.1`, and its tag has no `v`: a tag `v[0-9]*`
+starts upstream's `publish.yml`, which refuses any other version. The commit is
+in the library's own version text.
+
+Windows archives, built here, from an "x64 Native Tools" prompt with the
+Vulkan SDK (and CUDA for the second), after the commit to release is on `main`:
+
+```powershell
+cmake --preset wheel-windows-cpu-vulkan -B C:\bv
+cmake --build C:\bv --parallel 8
+python scripts/release/pack-windows.py C:\bv --release 0.6.0-fork.1
+
+cmake --preset wheel-windows-cpu-vulkan -B C:\bc -DTRANSCRIBE_CUDA=ON "-DCMAKE_CUDA_ARCHITECTURES=75-virtual;80-virtual;86-real;89-real;120a-real"
+cmake --build C:\bc --parallel 8
+python scripts/release/pack-windows.py C:\bc --release 0.6.0-fork.1
+```
+
+The script refuses a build tuned to this computer, one with test hooks, and one
+whose sources changed since. The archives have upstream's layout. A Rust program
+can also link one instead of building the sources: `TRANSCRIBE_DIR` names the
+unpacked folder. The CUDA archive needs NVIDIA's `cudart64`, `cublas64` and
+`cublasLt64` of the toolkit it was built with; without them, its CUDA module
+stays out and Vulkan and the processor go on working.
+
 ## Document map
 
 | Kind | Where |

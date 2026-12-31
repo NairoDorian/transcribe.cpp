@@ -95,6 +95,7 @@ for (const [name, rel] of [
   ["LICENSE.earshot", "licenses/earshot-MIT.txt"],
   ["LICENSE.rnnoise", "licenses/rnnoise-nnnoiseless-BSD-3-Clause.txt"],
   ["LICENSE.audio-cpp", "licenses/audio-cpp-Apache-2.0.txt"],
+  ["LICENSE.tinyasr", "licenses/tinyasr-Apache-2.0.txt"],
 ]) {
   const p = path.join(REPO, rel);
   if (fs.existsSync(p)) fs.cpSync(p, path.join(pkgDir, "licenses", name));

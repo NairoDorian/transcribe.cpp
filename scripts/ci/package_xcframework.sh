@@ -32,6 +32,7 @@ cp "${REPO_ROOT}/src/third_party/cJSON/LICENSE" "${XCFRAMEWORK}/LICENSE.cjson"
 cp "${REPO_ROOT}/licenses/earshot-MIT.txt" "${XCFRAMEWORK}/LICENSE.earshot"
 cp "${REPO_ROOT}/licenses/rnnoise-nnnoiseless-BSD-3-Clause.txt" "${XCFRAMEWORK}/LICENSE.rnnoise"
 cp "${REPO_ROOT}/licenses/audio-cpp-Apache-2.0.txt" "${XCFRAMEWORK}/LICENSE.audio-cpp"
+cp "${REPO_ROOT}/licenses/tinyasr-Apache-2.0.txt" "${XCFRAMEWORK}/LICENSE.tinyasr"
 
 # Deterministic zip from the output dir (store the path as
 # "TranscribeCpp.xcframework/..." so SwiftPM unpacks it correctly).

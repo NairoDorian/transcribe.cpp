@@ -16,6 +16,12 @@ reproduced here for convenience.
 | audio.cpp (Earshot SIMD kernels, graph-optimizer subset) | Apache-2.0 | [`licenses/audio-cpp-Apache-2.0.txt`](licenses/audio-cpp-Apache-2.0.txt) | 0xShug0/audio.cpp #1095 / #1102 (`src/transcribe-earshot-engine.cpp`, `src/transcribe-earshot-kernels.inc`, `src/transcribe-graph-opt.h`) |
 | TinyASR (model graphs, search and end-of-turn head) | Apache-2.0 | [`licenses/tinyasr-Apache-2.0.txt`](licenses/tinyasr-Apache-2.0.txt) | TelegramMessenger/TinyASR `0b8ad96c` (Hugging Face), dkaraush/tinyasr `c2e03f26` (`src/arch/tinyasr/`) |
 
+A build with Vulkan also links Shaderc (Apache-2.0), glslang (BSD-3-Clause and
+others), SPIRV-Tools (Apache-2.0) and SPIRV-Headers (MIT) into `ggml-vulkan`,
+and one with CUDA uses NVIDIA's CCCL headers (Apache-2.0 with LLVM exception and
+others). Both are fetched while building; `scripts/release/pack-windows.py`
+takes their texts from the build folder into the archive.
+
 Prebuilt artifacts carry these same texts alongside the binaries:
 `cmake --install` stages them under `share/licenses/transcribe/`, the native
 Python wheels list them as `license-files`, the npm platform packages copy them

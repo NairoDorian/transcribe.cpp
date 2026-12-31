@@ -132,7 +132,7 @@ fn main() {
         println!("cargo:rerun-if-changed={}", manifest.display());
         // Reinstalling an edited library need not change the link manifest.
         // Watch its artifacts too, otherwise Windows keeps the old staged DLLs.
-        for subdir in ["bin", "lib", "lib64", "include"] {
+        for subdir in ["bin", "lib", "lib64", "include", "transcribe.dll"] {
             let artifacts = prefix.join(subdir);
             if artifacts.exists() {
                 println!("cargo:rerun-if-changed={}", artifacts.display());
@@ -868,7 +868,7 @@ fn emit_link_lines(prefix: &Path, manifest_path: &Path) {
         if shared {
             println!(
                 "cargo:rustc-link-search=native={}",
-                prefix.join("bin").display()
+                dll_dir(prefix).display()
             );
             stage_windows_dlls(prefix, true);
         } else {
@@ -893,7 +893,7 @@ fn emit_link_lines(prefix: &Path, manifest_path: &Path) {
     // a static build bakes everything into the consumer binary, so these stay
     // unset and the consumer reads their absence as "nothing to bundle".
     if shared {
-        let bin_dir = prefix.join("bin");
+        let bin_dir = dll_dir(prefix);
         // The ONE directory a consumer copies into their installer. Windows keeps
         // the runtime DLLs in bin/; on Unix the .so/.dylib live in lib_dir. A
         // single value so the consumer needs no per-OS cfg — `bin_dir` alone
@@ -911,6 +911,16 @@ fn emit_link_lines(prefix: &Path, manifest_path: &Path) {
     }
 }
 
+/// Where the DLLs of a Windows prefix are: `bin/` of an install, the root of an
+/// unpacked `transcribe-native-*` archive (scripts/release/pack-windows.py).
+fn dll_dir(prefix: &Path) -> PathBuf {
+    let bin = prefix.join("bin");
+    if !bin.exists() && prefix.join("transcribe.dll").is_file() {
+        return prefix.to_path_buf();
+    }
+    bin
+}
+
 /// Copy the installed runtime DLLs (`<prefix>/bin/*.dll` — transcribe.dll plus
 /// the ggml DLLs) next to every artifact cargo will build, so a shared-posture
 /// consumer's tests/examples/bins find them with no rpath (Windows has none)
@@ -925,7 +935,7 @@ fn emit_link_lines(prefix: &Path, manifest_path: &Path) {
 /// covers the safe crate's artifacts too. Best-effort: copy failures warn
 /// rather than fail the build.
 fn stage_windows_dlls(prefix: &Path, shared: bool) {
-    let bin_dir = prefix.join("bin");
+    let bin_dir = dll_dir(prefix);
     let dlls: Vec<PathBuf> = if shared {
         match std::fs::read_dir(&bin_dir) {
             Ok(entries) => entries

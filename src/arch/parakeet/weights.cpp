@@ -706,8 +706,9 @@ transcribe_status read_parakeet_hparams(const gguf_context * gguf, ParakeetHPara
         }
     }
     if (hp.head_kind == HeadKind::TDT) {
-        // TDT durations: non-empty, length == num_extra_outputs, all
-        // non-negative (negative jumps would walk backwards in time).
+        // TDT durations: non-empty, length == num_extra_outputs, none
+        // negative (it would walk backwards in time) or so long that the
+        // decoder's frame index overflows into a negative one.
         if (hp.tdt_durations.empty()) {
             log_msg(TRANSCRIBE_LOG_LEVEL_ERROR,
                     "parakeet: stt.parakeet.tdt.durations must be non-empty (head_kind=tdt)");
@@ -721,10 +722,10 @@ transcribe_status read_parakeet_hparams(const gguf_context * gguf, ParakeetHPara
             return TRANSCRIBE_ERR_GGUF;
         }
         for (int32_t d : hp.tdt_durations) {
-            if (d < 0) {
+            if (d < 0 || d > 1024) {
                 log_msg(TRANSCRIBE_LOG_LEVEL_ERROR,
                         "parakeet: stt.parakeet.tdt.durations contains "
-                        "negative value %d",
+                        "%d (allowed: 0 to 1024 frames)",
                         d);
                 return TRANSCRIBE_ERR_GGUF;
             }

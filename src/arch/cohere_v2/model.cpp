@@ -692,7 +692,7 @@ transcribe_status encode_piece(CohereV2Session *     s,
     }
     const int64_t t_mel0 = ggml_time_us();
     int           n_mels = 0, T_mel = 0;
-    if (const auto st = m->mel->compute(pcm, n_samples, s->mel_buf, n_mels, T_mel); st != TRANSCRIBE_OK) {
+    if (const auto st = m->mel->compute(pcm, n_samples, s->mel_buf, n_mels, T_mel, s->n_threads); st != TRANSCRIBE_OK) {
         log_msg(TRANSCRIBE_LOG_LEVEL_ERROR, "%s: mel frontend failed (%s)", kTag, transcribe_status_string(st));
         return st;
     }

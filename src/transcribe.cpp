@@ -73,6 +73,8 @@ using transcribe::api_guard_value;
 using transcribe::api_guard_void;
 using transcribe::enum_field_raw;
 
+static_assert(transcribe::k_max_n_threads == GGML_MAX_N_THREADS, "valid_n_threads must follow ggml's limit");
+
 // Status
 
 // Parameter is `int` (not `transcribe_status`) so a caller passing an

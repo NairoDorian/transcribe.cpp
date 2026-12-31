@@ -1230,10 +1230,9 @@ transcribe_status run_decode_pass(transcribe_session *          session,
     // Decode budget: streaming passes an absolute per-tick cap (the reference
     // StreamConfig value); the offline pass passes 0 and sizes from the audio
     // length, floor k_gen_reserve, clamped to the context (docs/input-limits.md).
-    const int max_new =
-        max_new_tokens > 0 ?
-            max_new_tokens :
-            transcribe::pick_decode_budget(transcribe::predict_transcript_tokens(T_enc, cm->limits.ms_per_audio_token),
+    int max_new = max_new_tokens > 0 ? max_new_tokens :
+                                       transcribe::pick_decode_budget(
+                                           transcribe::predict_transcript_tokens(T_enc, cm->limits.ms_per_audio_token),
                                            k_gen_reserve, T_prompt, ceiling);
 
     // Resolve speculative-decode draft length BEFORE sizing the KV cache so
@@ -1296,6 +1295,12 @@ transcribe_status run_decode_pass(transcribe_session *          session,
     }
     if (want_n_ctx > ceiling) {
         want_n_ctx = ceiling;
+    }
+    // The estimate is short for scripts the tokenizer cuts finely (Hindi and
+    // Bengali need up to 21 tokens a second, not 12), and the round-up is
+    // allocated either way: let the transcript use it.
+    if (max_new_tokens <= 0) {
+        max_new = std::max(max_new, want_n_ctx - T_prompt - k_drafts);
     }
 
     // ------------------------------------------------------------------
@@ -2698,7 +2703,7 @@ transcribe_status run_batch(transcribe_session *          session,
         }
         return TRANSCRIBE_OK;
     }
-    const int max_new =
+    int max_new =
         transcribe::pick_decode_budget(transcribe::predict_transcript_tokens(max_T_enc, cm->limits.ms_per_audio_token),
                                        k_gen_reserve, max_T_prompt, ceiling);
     int max_n_kv = 1024;
@@ -2710,6 +2715,7 @@ transcribe_status run_batch(transcribe_session *          session,
     if (max_n_kv > ceiling) {
         max_n_kv = ceiling;
     }
+    max_new = std::max(max_new, max_n_kv - max_T_prompt);  // as in the single run: use what is allocated
 
     // Release the batched KV cache on exit so large multi-slab buffers do not
     // stay pinned in VRAM after run_batch completes or fails.

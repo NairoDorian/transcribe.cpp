@@ -82,7 +82,8 @@ void PhraseBoost::build(const std::vector<std::vector<int32_t>> & phrases, float
     for (size_t s = 0; s < nodes_.size(); ++s) {
         const Node &        from = nodes_[s];
         std::vector<Edge> & out  = edges_[s];
-        for (int f = static_cast<int>(s);; f = nodes_[static_cast<size_t>(f)].fail) {
+        // The root's own transitions stay in its list alone (see edges_).
+        for (int f = static_cast<int>(s); f != root || s == root; f = nodes_[static_cast<size_t>(f)].fail) {
             for (const auto & [token, target] : nodes_[static_cast<size_t>(f)].children) {
                 const auto at = std::lower_bound(out.begin(), out.end(), token, by_token);
                 if (at != out.end() && at->token == token) {
@@ -104,9 +105,14 @@ void PhraseBoost::build(const std::vector<std::vector<int32_t>> & phrases, float
 }
 
 int PhraseBoost::next(int state, int32_t token) const {
-    const auto & out = edges_[static_cast<size_t>(state)];
-    const auto   at  = std::lower_bound(out.begin(), out.end(), token, by_token);
-    return (at != out.end() && at->token == token) ? at->target : root;
+    for (const int s : { state, root }) {
+        const auto & out = edges_[static_cast<size_t>(s)];
+        const auto   at  = std::lower_bound(out.begin(), out.end(), token, by_token);
+        if (at != out.end() && at->token == token) {
+            return at->target;
+        }
+    }
+    return root;
 }
 
 float PhraseBoost::delta(int state, int32_t token) const {

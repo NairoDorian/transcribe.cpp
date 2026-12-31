@@ -88,6 +88,11 @@ int main(void) {
     }
     expect("blank untouched", logits[5], 0.0f);
 
+    // Inside a term, a token that only starts another one earns what any other
+    // token does, and its term then matches.
+    expect("start another term mid-match", b.delta(s12, 1), b.delta(s12, 9));
+    expect("term after a broken match", walk(b, { 1, 2, 1, 2, 3 }), 2.0f);
+
     // No phrases: empty, and every score is zero.
     transcribe::PhraseBoost none;
     none.build({}, 2.0f);

@@ -434,10 +434,13 @@ struct ParakeetSession final : public transcribe_session {
     int64_t buf_samples_left    = 0;  // L * encoder_frame2audio_samples
     int64_t buf_samples_chunk   = 0;
     int64_t buf_samples_right   = 0;
-    // Next sample index in stream_pcm_buffer to feed (= NeMo's
-    // `left_sample` at the start of the next step). 0 at stream_begin;
-    // advances by num_new_samples after each emit.
+    // Next sample of the stream to feed (= NeMo's `left_sample` at the
+    // start of the next step). 0 at stream_begin; advances by
+    // num_new_samples after each emit.
     int64_t buf_next_audio_read = 0;
+    // Stream sample index of stream_pcm_buffer[0]: a feed drops the audio
+    // that no later window reads.
+    int64_t buf_pcm_start       = 0;
     // Buffer's internal ContextSize. (0,0,0) at stream_begin; ramps up
     // as audio arrives until it saturates at (samples_left, chunk, right).
     int64_t buf_ctx_left        = 0;
@@ -506,6 +509,12 @@ transcribe_status run_one_shot_inner(ParakeetSession *             pc,
 transcribe_status build_result_from_raw_tokens(ParakeetSession *             pc,
                                                ParakeetModel *               pm,
                                                const transcribe_run_params * params);
+
+// The phrase-boost automaton for this run's vocabulary, or nullptr when the
+// run has none (defined in model.cpp). The session owns it.
+const transcribe::PhraseBoost * vocabulary_boost(ParakeetSession *             pc,
+                                                 const ParakeetModel *         pm,
+                                                 const transcribe_run_params * params);
 
 // Streaming primitives (defined in model.cpp) shared with the
 // multitalker streaming pass, which drives one cache/decoder-state

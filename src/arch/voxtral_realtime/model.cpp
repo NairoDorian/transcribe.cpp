@@ -2030,7 +2030,7 @@ transcribe_status stream_feed(transcribe_session *       session,
     }
 
     const int sr              = std::max(1, cm->hparams.fe_sample_rate);
-    cc->stream_audio_input_us = static_cast<int64_t>(cc->stream_pcm.size()) * 1000000 / sr;
+    cc->stream_audio_input_us = (cc->stream_pcm_drop + static_cast<int64_t>(cc->stream_pcm.size())) * 1000000 / sr;
 
     bool          result_changed   = false;
     const int64_t since            = static_cast<int64_t>(cc->stream_pcm.size()) - cc->stream_last_decode_samples;
@@ -2083,7 +2083,7 @@ transcribe_status stream_finalize(transcribe_session * session, transcribe_strea
     }
 
     const int     sr       = std::max(1, cm->hparams.fe_sample_rate);
-    const int64_t audio_ms = static_cast<int64_t>(cc->stream_pcm.size()) * 1000 / sr;
+    const int64_t audio_ms = (cc->stream_pcm_drop + static_cast<int64_t>(cc->stream_pcm.size())) * 1000 / sr;
     if (update != nullptr) {
         update->result_changed     = true;
         update->revision           = cc->stream_revision;

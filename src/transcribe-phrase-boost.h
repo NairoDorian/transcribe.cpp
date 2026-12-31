@@ -66,7 +66,11 @@ class PhraseBoost {
     int child(int state, int32_t token) const;
 
     std::vector<Node>              nodes_;
-    std::vector<std::vector<Edge>> edges_;  // per state, sorted by token
+    // Per state, sorted by token. A state's own list leaves out the tokens that
+    // only start a term from the root: next() finds them in the root's, and
+    // they earn what any other token does. Copied into every state they would
+    // be terms x states, a gigabyte for a few thousand terms.
+    std::vector<std::vector<Edge>> edges_;
     float                          score_ = 0.0f;
 };
 

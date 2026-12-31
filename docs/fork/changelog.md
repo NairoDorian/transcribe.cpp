@@ -17,6 +17,12 @@ ones listed carry fork-side merge decisions. Overview: [README.md](README.md).
     upstream takes four rows per block by itself when one pass covers the whole
     row. Upstream has no lower limit on the number of rows, where the patch
     asked for 2048.
+  - New behaviour that is on by default: on CUDA, the Q, K and V products of a
+    decoding step run in one launch; on Vulkan, element-wise ops are fused into
+    the op before them by shaders compiled at run time, an unchanged graph is
+    replayed instead of recorded, and a lost device fails the run instead of
+    ending the program. The switches are in
+    [../environment-variables.md](../environment-variables.md).
   - Nothing that `src/` calls in ggml changed. The Vulkan build now compiles
     and runs a small test of its shader extensions first.
 - **Parakeet and Nemotron streams take a vocabulary** (upstream pull request 337
@@ -29,6 +35,24 @@ ones listed carry fork-side merge decisions. Overview: [README.md](README.md).
   longer read past their end), `serde_json` 1.0.158, `thiserror` 2.0.28, CMake 4.5.2
   for the wheels.
 - Upstream's `main` has nothing newer than `fcdf11ce` (0.6.0).
+- **Mended after a second reading** (read, not measured):
+  - A stream's committed text stopped growing for good after a token that is a
+    lone space (Nemotron; upstream issue 215, pull request 218 by abra-code).
+  - Parakeet Unified streams kept all their audio in memory, 230 MB an hour;
+    now one window. A long vocabulary (thousands of terms) took gigabytes.
+  - A Parakeet feed that was aborted lost the chunks it had finished.
+  - Voxtral Realtime reported the received audio as the part it still held.
+  - Vocabulary terms were ignored when Parakeet transcribes several speakers.
+  - Qwen3-ASR could cut long Hindi or Bengali short (upstream pull request 239
+    raises the budget; here it fills the context that is allocated anyway).
+  - The mel front end of Parakeet, Canary, Cohere, Sortformer and Whisper
+    ignored the session's `n_threads` (pull request 271 by CheckPickerUpper).
+    More than 512 threads are refused (229 by AliOsm).
+  - Cohere's depthwise convolution is direct on the processor (324 by
+    abdelkareemkobo: same text, 11 times faster for that operation).
+  - The examples load a model in a build with dynamic backends (303 by
+    patricksamuelevans); a static CUDA build names NVIDIA's libraries for who
+    links it (231 by AliOsm).
 
 ## 2026-12-30 — TinyASR, a lock refresh
 

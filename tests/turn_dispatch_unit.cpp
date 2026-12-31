@@ -218,8 +218,13 @@ transcribe_turn_session * open_session(transcribe_model & model, const transcrib
     model.roles = TRANSCRIBE_ROLE_TURN;
     transcribe_turn_session_params sp;
     transcribe_turn_session_params_init(&sp);
-    sp.n_threads                = n_threads;
     transcribe_turn_session * s = nullptr;
+    for (const int bad : { -1, 513 }) {
+        sp.n_threads = bad;
+        CHECK(transcribe_turn_session_init(&model, &sp, &s) == TRANSCRIBE_ERR_INVALID_ARG);
+        CHECK(s == nullptr);
+    }
+    sp.n_threads = n_threads;
     CHECK(transcribe_turn_session_init(&model, &sp, &s) == TRANSCRIBE_OK);
     return s;
 }

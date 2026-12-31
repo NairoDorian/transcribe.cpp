@@ -997,11 +997,12 @@ static double parakeet_ms_per_enc_frame(const ParakeetHParams & hp) {
            static_cast<double>(hp.fe_sample_rate);
 }
 
-// The phrase-boost automaton for this run's vocabulary, or nullptr when the
-// run has none (see prompting::boost_phrases).
-static const transcribe::PhraseBoost * vocabulary_boost(ParakeetSession *             pc,
-                                                        const ParakeetModel *         pm,
-                                                        const transcribe_run_params * params) {
+}  // namespace
+
+// See parakeet.h and prompting::boost_phrases.
+const transcribe::PhraseBoost * vocabulary_boost(ParakeetSession *             pc,
+                                                 const ParakeetModel *         pm,
+                                                 const transcribe_run_params * params) {
     std::vector<std::string> terms = transcribe::prompting::terms(params);
     if (terms.empty() || pm->host_decoder.head_kind == HostHeadKind::CTC) {
         return nullptr;
@@ -1013,6 +1014,8 @@ static const transcribe::PhraseBoost * vocabulary_boost(ParakeetSession *       
     }
     return pc->boost.empty() ? nullptr : &pc->boost;
 }
+
+namespace {
 
 // Language allowlist -> blocked-token mask (token id -> 1 when the decoder
 // must never emit it). Empty when the request does not restrict detection:
@@ -1467,7 +1470,7 @@ transcribe_status run_one_shot_inner(ParakeetSession *             pc,
     int           mel_n_mels   = 0;
     int           mel_n_frames = 0;
     if (const transcribe_status mst =
-            pm->mel->compute(pcm, static_cast<size_t>(n_samples), pc->mel_buf, mel_n_mels, mel_n_frames);
+            pm->mel->compute(pcm, static_cast<size_t>(n_samples), pc->mel_buf, mel_n_mels, mel_n_frames, pc->n_threads);
         mst != TRANSCRIBE_OK) {
         log_msg(TRANSCRIBE_LOG_LEVEL_ERROR, "parakeet run: MelFrontend::compute failed (%s)",
                 transcribe_status_string(mst));
@@ -1940,7 +1943,8 @@ transcribe_status run_vad_block(ParakeetSession *    pc,
                                 std::vector<float> & probs) {
     std::vector<float> mel;
     int                n_mels = 0, n_frames = 0;
-    if (const transcribe_status st = pm->mel->compute(pcm, static_cast<size_t>(n_samples), mel, n_mels, n_frames);
+    if (const transcribe_status st =
+            pm->mel->compute(pcm, static_cast<size_t>(n_samples), mel, n_mels, n_frames, pc->n_threads);
         st != TRANSCRIBE_OK) {
         return st;
     }
@@ -2564,8 +2568,8 @@ transcribe_status run_batch(transcribe_session *          session,
             return false;
         }
         int                     this_mels = 0, this_frames = 0;
-        const transcribe_status st =
-            pm->mel->compute(pcm[i], static_cast<size_t>(n_samples[i]), mels[i], this_mels, this_frames);
+        const transcribe_status st = pm->mel->compute(pcm[i], static_cast<size_t>(n_samples[i]), mels[i], this_mels,
+                                                      this_frames, /*n_threads=*/1);
         if (st != TRANSCRIBE_OK || this_frames <= 0) {
             return false;
         }
@@ -3439,7 +3443,7 @@ transcribe_status emit_buffered_chunk(ParakeetSession * pc,
     std::vector<float> window_pcm(static_cast<size_t>(total_now), 0.0f);
     const int64_t      buf_size = static_cast<int64_t>(pc->stream_pcm_buffer.size());
     for (int64_t i = 0; i < total_now; ++i) {
-        const int64_t src = start_abs + i;
+        const int64_t src = start_abs + i - pc->buf_pcm_start;
         if (src >= 0 && src < buf_size) {
             window_pcm[static_cast<size_t>(i)] = pc->stream_pcm_buffer[static_cast<size_t>(src)];
         }
@@ -3466,8 +3470,8 @@ transcribe_status emit_buffered_chunk(ParakeetSession * pc,
     const int64_t t_mel_start  = ggml_time_us();
     int           mel_n_mels   = 0;
     int           mel_n_frames = 0;
-    if (const transcribe_status mst =
-            pm->mel->compute(window_pcm.data(), window_pcm.size(), pc->mel_buf, mel_n_mels, mel_n_frames);
+    if (const transcribe_status mst = pm->mel->compute(window_pcm.data(), window_pcm.size(), pc->mel_buf, mel_n_mels,
+                                                       mel_n_frames, pc->n_threads);
         mst != TRANSCRIBE_OK) {
         log_msg(TRANSCRIBE_LOG_LEVEL_ERROR, "parakeet buffered: MelFrontend::compute failed (%s)",
                 transcribe_status_string(mst));
@@ -4055,6 +4059,7 @@ transcribe_status stream_begin(transcribe_session *             session,
         pc->buf_samples_chunk   = static_cast<int64_t>(C_frames) * samples_per_frame;
         pc->buf_samples_right   = static_cast<int64_t>(R_frames) * samples_per_frame;
         pc->buf_next_audio_read = 0;
+        pc->buf_pcm_start       = 0;
         pc->buf_ctx_left        = 0;
         pc->buf_ctx_chunk       = 0;
         pc->buf_ctx_right       = 0;
@@ -4174,6 +4179,17 @@ transcribe_status stream_feed(transcribe_session *       session,
         return TRANSCRIBE_ERR_INVALID_ARG;
     }
 
+    // A feed can span several chunks: an abort keeps the text of those that
+    // completed, without advancing the last commit.
+    const auto aborted = [&]() {
+        if (static_cast<int>(pc->raw_tokens.size()) != prev_n_tokens) {
+            rebuild_streaming_result_text(pc, pm);
+            pc->stream_tentative_text = pc->full_text.substr(
+                std::min(static_cast<size_t>(pc->stream_raw_tentative_start_bytes), pc->full_text.size()));
+        }
+        return TRANSCRIBE_ERR_ABORTED;
+    };
+
     // -------- Buffered streaming path --------
     //
     // Emit non-last chunks while there's enough buffered audio for the
@@ -4184,18 +4200,18 @@ transcribe_status stream_feed(transcribe_session *       session,
         bool emitted = false;
         while (true) {
             if (pc->poll_abort()) {
-                return TRANSCRIBE_ERR_ABORTED;
+                return aborted();
             }
             const int64_t num_new  = pc->buf_initialized ? static_cast<int64_t>(pc->buf_samples_chunk) :
                                                            static_cast<int64_t>(pc->buf_samples_chunk) +
                                                                static_cast<int64_t>(pc->buf_samples_right);
             const int64_t need_end = pc->buf_next_audio_read + num_new;
-            if (need_end > static_cast<int64_t>(pc->stream_pcm_buffer.size())) {
+            if (need_end > pc->buf_pcm_start + static_cast<int64_t>(pc->stream_pcm_buffer.size())) {
                 break;
             }
             if (const transcribe_status st = emit_buffered_chunk(pc, pm, num_new, /*is_last_chunk=*/false);
                 st != TRANSCRIBE_OK) {
-                return st;
+                return st == TRANSCRIBE_ERR_ABORTED ? aborted() : st;
             }
             emitted = true;
         }
@@ -4208,6 +4224,16 @@ transcribe_status stream_feed(transcribe_session *       session,
             pc->stream_revision += 1;
         }
         if (emitted) {
+            // A window never starts more than left + chunk + right samples
+            // before the next read, so the audio before that is done with.
+            const int64_t drop = pc->buf_next_audio_read -
+                                 (pc->buf_samples_left + pc->buf_samples_chunk + pc->buf_samples_right) -
+                                 pc->buf_pcm_start;
+            if (drop > 0) {
+                pc->stream_pcm_buffer.erase(pc->stream_pcm_buffer.begin(),
+                                            pc->stream_pcm_buffer.begin() + static_cast<ptrdiff_t>(drop));
+                pc->buf_pcm_start += drop;
+            }
             // The retained right slot has been read but not decoded.
             pc->stream_audio_committed_us = samples_to_us(pc->buf_next_audio_read - pc->buf_ctx_right);
         }
@@ -4295,7 +4321,7 @@ transcribe_status stream_feed(transcribe_session *       session,
     const int64_t pcm_start_frame       = pc->stream_caches.pcm_start_sample / hop;
     while (true) {
         if (pc->poll_abort()) {
-            return TRANSCRIBE_ERR_ABORTED;
+            return aborted();
         }
 
         const int64_t consumed = pc->stream_caches.mel_frames_consumed;
@@ -4426,7 +4452,7 @@ transcribe_status stream_finalize(transcribe_session * session, transcribe_strea
     // EOS, then append R frames of silence so the final speech frames keep
     // their trained lookahead. Synthetic samples are not counted as input.
     if (pc->buf_active) {
-        const int64_t total = static_cast<int64_t>(pc->stream_pcm_buffer.size());
+        const int64_t total = pc->buf_pcm_start + static_cast<int64_t>(pc->stream_pcm_buffer.size());
         // An exact C+R+k*C input leaves right context retained at EOS.
         if (pc->buf_next_audio_read < total || pc->buf_ctx_right > 0) {
             if (pc->poll_abort()) {

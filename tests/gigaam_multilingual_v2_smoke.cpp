@@ -33,7 +33,7 @@ bool check_transcripts(transcribe_session * session, const std::vector<float> & 
             return false;
         }
         const std::string single(result);
-        if (hint && std::strcmp(hint, "ru") == 0 && single != u8"Важно различать глаголы и дополнения.") {
+        if (hint && std::strcmp(hint, "ru") == 0 && single != "Важно различать глаголы и дополнения.") {
             std::fprintf(stderr, "Unexpected ru.wav transcript: %s\n", result);
             return false;
         }

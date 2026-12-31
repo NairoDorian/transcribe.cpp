@@ -446,7 +446,13 @@ transcribe_status build_graph(SessionCore &                 s,
     if (!TRANSCRIBE_ALLOC_SCHED_GRAPH(s.sched, g.graph, "tinyasr")) {
         return graph_oom("graph allocation");
     }
-    configure_sched_n_threads(s.sched, s.n_threads);
+    // ggml's threads meet after every node and spin until the last has come, and
+    // idle ones spin on for some hundred ms: in a stream, always. By its sizes a
+    // chunk is some 300 million multiplications, little for one core in 320 ms,
+    // so it runs on the calling thread alone.
+    // shortcut: 4 for a clip when the caller names no count is chosen, not
+    // measured; raise it when transcribe-bench shows a gain.
+    configure_sched_n_threads(s.sched, streaming ? 1 : s.n_threads > 0 ? s.n_threads : default_n_threads(4));
     return TRANSCRIBE_OK;
 }
 

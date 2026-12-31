@@ -19,6 +19,7 @@ published: convert a pack, then quantize it.
 | Timestamps | token, word, segment, in steps of 40 ms |
 | End of turn | `en-es-it-pt` and `en-ru-uk`, through `transcribe_turn_run` |
 | Vocabulary | `transcribe_run_params::vocabulary`, offline and in streams |
+| Threads | a stream runs on the calling thread alone, whatever `n_threads` says: ggml's idle threads would spin from one chunk to the next. Offline: `n_threads`, or at most 4 when it is 0 |
 | Length | any: over 35 s, offline audio runs in pieces cut at pauses |
 
 ## Make a file

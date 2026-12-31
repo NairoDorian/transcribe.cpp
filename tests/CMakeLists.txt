@@ -1338,7 +1338,8 @@ if(TRANSCRIBE_BUILD_REAL_MODEL_TESTS)
         "TRANSCRIBE_TEST_SAMPLES_DIR=\"${CMAKE_SOURCE_DIR}/samples\"")
     transcribe_apply_warnings(transcribe_tinyasr_e2e_smoke)
     add_test(NAME transcribe_tinyasr_e2e_smoke COMMAND transcribe_tinyasr_e2e_smoke)
-    set_tests_properties(transcribe_tinyasr_e2e_smoke PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120)
+    # Alone: beside other tests ggml's spinning threads keep each other from the processor.
+    set_tests_properties(transcribe_tinyasr_e2e_smoke PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120 RUN_SERIAL TRUE)
 
     # GigaAM-v4 (Zapformer) public-ABI transcript gate, single and batched.
     add_executable(transcribe_gigaam_v4_e2e_smoke

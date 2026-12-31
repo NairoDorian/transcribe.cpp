@@ -1,5 +1,5 @@
 diff --git a/src/ggml-cpu/arch/x86/cpu-feats.cpp b/src/ggml-cpu/arch/x86/cpu-feats.cpp
-index d775a036..0d742e4e 100644
+index d775a03..0d742e4 100644
 --- a/src/ggml-cpu/arch/x86/cpu-feats.cpp
 +++ b/src/ggml-cpu/arch/x86/cpu-feats.cpp
 @@ -4,8 +4,14 @@

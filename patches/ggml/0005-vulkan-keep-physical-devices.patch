@@ -1,8 +1,8 @@
 diff --git a/src/ggml-vulkan/ggml-vulkan-types.h b/src/ggml-vulkan/ggml-vulkan-types.h
-index b71e73dd..d34a7477 100644
+index 590d66a..ed75893 100644
 --- a/src/ggml-vulkan/ggml-vulkan-types.h
 +++ b/src/ggml-vulkan/ggml-vulkan-types.h
-@@ -1413,6 +1413,9 @@ struct vk_instance_t {
+@@ -1679,6 +1679,9 @@ struct vk_instance_t {
      PFN_vkCmdEndDebugUtilsLabelEXT pfn_vkCmdEndDebugUtilsLabelEXT = {};
      PFN_vkCmdInsertDebugUtilsLabelEXT  pfn_vkCmdInsertDebugUtilsLabelEXT  = {};
  
@@ -13,10 +13,10 @@ index b71e73dd..d34a7477 100644
      std::vector<bool>   device_supports_membudget;
      std::vector<bool>   device_host_buffer_import;
 diff --git a/src/ggml-vulkan/ggml-vulkan.cpp b/src/ggml-vulkan/ggml-vulkan.cpp
-index f28690f6..dada781d 100644
+index b43982b..8c91150 100644
 --- a/src/ggml-vulkan/ggml-vulkan.cpp
 +++ b/src/ggml-vulkan/ggml-vulkan.cpp
-@@ -4587,7 +4587,7 @@ vk_device ggml_vk_get_device(size_t idx) {
+@@ -5766,7 +5766,7 @@ vk_device ggml_vk_get_device(size_t idx) {
  
          size_t dev_num = vk_instance.device_indices[idx];
  
@@ -25,7 +25,7 @@ index f28690f6..dada781d 100644
  
          if (dev_num >= physical_devices.size()) {
              std::cerr << "ggml_vulkan: Device with index " << dev_num << " does not exist." << std::endl;
-@@ -5629,7 +5629,7 @@ static void ggml_vk_print_gpu_info(size_t idx) {
+@@ -6903,7 +6903,7 @@ static void ggml_vk_print_gpu_info(size_t idx) {
      VK_LOG_DEBUG("ggml_vk_print_gpu_info(" << dev_num << ")");
      GGML_ASSERT(vk_instance_initialized);
  
@@ -34,7 +34,7 @@ index f28690f6..dada781d 100644
  
      if (dev_num >= devices.size()) {
          std::cerr << "ggml_vulkan: Device with index " << dev_num << " does not exist." << std::endl;
-@@ -5992,7 +5992,9 @@ void ggml_vk_instance_init() {
+@@ -7243,7 +7243,9 @@ void ggml_vk_instance_init() {
      // See https://github.com/KhronosGroup/Vulkan-Hpp?tab=readme-ov-file#extensions--per-device-function-pointers-
      VULKAN_HPP_DEFAULT_DISPATCHER.init(vk_instance.instance);
  
@@ -45,7 +45,7 @@ index f28690f6..dada781d 100644
  
      // Emulate behavior of CUDA_VISIBLE_DEVICES for Vulkan
      char * devices_env = getenv("GGML_VK_VISIBLE_DEVICES");
-@@ -14164,7 +14166,7 @@ int ggml_vk_get_device_count() {
+@@ -17566,7 +17568,7 @@ int ggml_vk_get_device_count() {
  void ggml_vk_get_device_description(int device, char * description, size_t description_size) {
      ggml_vk_instance_init();
  
@@ -54,7 +54,7 @@ index f28690f6..dada781d 100644
  
      vk::PhysicalDeviceProperties props;
      devices[device].getProperties(&props);
-@@ -16548,7 +16550,7 @@ void ggml_backend_vk_get_device_memory(int device, size_t * free, size_t * total
+@@ -20227,7 +20229,7 @@ void ggml_backend_vk_get_device_memory(int device, size_t * free, size_t * total
      GGML_ASSERT(device < (int) vk_instance.device_indices.size());
      GGML_ASSERT(device < (int) vk_instance.device_supports_membudget.size());
  
@@ -63,7 +63,7 @@ index f28690f6..dada781d 100644
      vk::PhysicalDeviceMemoryBudgetPropertiesEXT budgetprops;
      vk::PhysicalDeviceMemoryProperties2 memprops = {};
      const bool membudget_supported = vk_instance.device_supports_membudget[device];
-@@ -16583,7 +16585,7 @@ void ggml_backend_vk_get_device_memory(int device, size_t * free, size_t * total
+@@ -20262,7 +20264,7 @@ void ggml_backend_vk_get_device_memory(int device, size_t * free, size_t * total
  static vk::PhysicalDeviceType ggml_backend_vk_get_device_type(int device_idx) {
      GGML_ASSERT(device_idx >= 0 && device_idx < (int) vk_instance.device_indices.size());
  
@@ -72,7 +72,7 @@ index f28690f6..dada781d 100644
  
      vk::PhysicalDeviceProperties2 props = {};
      device.getProperties2(&props);
-@@ -16594,7 +16596,7 @@ static vk::PhysicalDeviceType ggml_backend_vk_get_device_type(int device_idx) {
+@@ -20273,7 +20275,7 @@ static vk::PhysicalDeviceType ggml_backend_vk_get_device_type(int device_idx) {
  static std::string ggml_backend_vk_get_device_pci_id(int device_idx) {
      GGML_ASSERT(device_idx >= 0 && device_idx < (int) vk_instance.device_indices.size());
  

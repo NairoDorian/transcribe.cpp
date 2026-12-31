@@ -1,8 +1,8 @@
 diff --git a/include/ggml-backend.h b/include/ggml-backend.h
-index afb8633..324160f 100644
+index 2c8434b..31011a7 100644
 --- a/include/ggml-backend.h
 +++ b/include/ggml-backend.h
-@@ -276,6 +276,13 @@ extern "C" {
+@@ -280,6 +280,13 @@ extern "C" {
      GGML_API void               ggml_backend_load_all(void);
      GGML_API void               ggml_backend_load_all_from_path(const char * dir_path);
  
@@ -17,7 +17,7 @@ index afb8633..324160f 100644
      // Backend scheduler
      //
 diff --git a/src/ggml-backend-reg.cpp b/src/ggml-backend-reg.cpp
-index c3bc926..dc801ba 100644
+index 5b7f71a..c54f60a 100644
 --- a/src/ggml-backend-reg.cpp
 +++ b/src/ggml-backend-reg.cpp
 @@ -3,6 +3,7 @@
@@ -28,7 +28,7 @@ index c3bc926..dc801ba 100644
  #include <cstring>
  #include <filesystem>
  #include <memory>
-@@ -107,6 +108,17 @@ static std::string path_str(const fs::path & path) {
+@@ -111,6 +112,17 @@ static std::string path_str(const fs::path & path) {
      }
  }
  
@@ -46,7 +46,7 @@ index c3bc926..dc801ba 100644
  struct ggml_backend_reg_entry {
      ggml_backend_reg_t reg;
      dl_handle_ptr handle;
-@@ -118,61 +130,100 @@ struct ggml_backend_registry {
+@@ -122,61 +134,100 @@ struct ggml_backend_registry {
  
      ggml_backend_registry() {
  #ifdef GGML_USE_CUDA
@@ -166,7 +166,7 @@ index c3bc926..dc801ba 100644
  #endif
      }
  
-@@ -478,6 +527,10 @@ static fs::path backend_filename_extension() {
+@@ -485,6 +536,10 @@ static fs::path backend_filename_extension() {
  }
  
  static ggml_backend_reg_t ggml_backend_load_best(const char * name, bool silent, const char * user_search_path) {
@@ -177,7 +177,7 @@ index c3bc926..dc801ba 100644
      // enumerate all the files that match [lib]ggml-name-*.[so|dll] in the search paths
      const fs::path name_path = fs::u8path(name);
      const fs::path file_prefix = backend_filename_prefix().native() + name_path.native() + fs::u8path("-").native();
-@@ -593,7 +646,7 @@ void ggml_backend_load_all_from_path(const char * dir_path) {
+@@ -602,7 +657,7 @@ void ggml_backend_load_all_from_path(const char * dir_path) {
      ggml_backend_load_best("cpu",      silent, dir_path);
      // check the environment variable GGML_BACKEND_PATH to load an out-of-tree backend
      const char * backend_path = std::getenv("GGML_BACKEND_PATH");
@@ -187,10 +187,10 @@ index c3bc926..dc801ba 100644
      }
  }
 diff --git a/src/ggml-hip/CMakeLists.txt b/src/ggml-hip/CMakeLists.txt
-index 75d4d60..8dec5ee 100644
+index 05be286..a00a178 100644
 --- a/src/ggml-hip/CMakeLists.txt
 +++ b/src/ggml-hip/CMakeLists.txt
-@@ -81,6 +81,8 @@ ggml_add_backend_library(ggml-hip
+@@ -79,6 +79,8 @@ target_compile_options(ggml-hip PRIVATE "-include" "${CMAKE_CURRENT_SOURCE_DIR}/
  # TODO: do not use CUDA definitions for HIP
  if (NOT GGML_BACKEND_DL)
      target_compile_definitions(ggml PUBLIC GGML_USE_CUDA)
@@ -200,10 +200,10 @@ index 75d4d60..8dec5ee 100644
  
  add_compile_definitions(GGML_USE_HIP)
 diff --git a/src/ggml-musa/CMakeLists.txt b/src/ggml-musa/CMakeLists.txt
-index 721621a..f451b0c 100644
+index c48fb81..60a35d9 100644
 --- a/src/ggml-musa/CMakeLists.txt
 +++ b/src/ggml-musa/CMakeLists.txt
-@@ -66,6 +66,8 @@ if (MUSAToolkit_FOUND)
+@@ -62,6 +62,8 @@ if (MUSAToolkit_FOUND)
      # TODO: do not use CUDA definitions for MUSA
      if (NOT GGML_BACKEND_DL)
          target_compile_definitions(ggml PUBLIC GGML_USE_CUDA)

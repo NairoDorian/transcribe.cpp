@@ -1,8 +1,8 @@
 diff --git a/src/ggml-cpu/ggml-cpu.c b/src/ggml-cpu/ggml-cpu.c
-index eb8341c..8569975 100644
+index b9f67ba..54efc0f 100644
 --- a/src/ggml-cpu/ggml-cpu.c
 +++ b/src/ggml-cpu/ggml-cpu.c
-@@ -515,6 +515,14 @@ static inline void ggml_thread_cpu_relax(void) {
+@@ -540,6 +540,14 @@ static inline void ggml_thread_cpu_relax(void) {
  static inline void ggml_thread_cpu_relax(void) {
      _mm_pause();
  }
@@ -17,7 +17,7 @@ index eb8341c..8569975 100644
  #elif defined(__riscv)
  static inline void ggml_thread_cpu_relax(void) {
      #ifdef __riscv_zihintpause
-@@ -528,6 +536,24 @@ static inline void ggml_thread_cpu_relax(void) {
+@@ -553,6 +561,24 @@ static inline void ggml_thread_cpu_relax(void) {
  static inline void ggml_thread_cpu_relax(void) {;}
  #endif
  
@@ -42,7 +42,7 @@ index eb8341c..8569975 100644
  //
  // NUMA support
  //
-@@ -587,8 +613,17 @@ void ggml_barrier(struct ggml_threadpool * tp) {
+@@ -612,8 +638,17 @@ void ggml_barrier(struct ggml_threadpool * tp) {
      }
  
      // wait for other threads

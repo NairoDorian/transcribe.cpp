@@ -1,5 +1,5 @@
 diff --git a/include/ggml-backend.h b/include/ggml-backend.h
-index d1a7b798..00065be8 100644
+index 31011a7..cc8a44c 100644
 --- a/include/ggml-backend.h
 +++ b/include/ggml-backend.h
 @@ -181,6 +181,9 @@ extern "C" {
@@ -13,7 +13,7 @@ index d1a7b798..00065be8 100644
          struct ggml_backend_dev_caps caps;
      };
 diff --git a/src/ggml-backend-impl.h b/src/ggml-backend-impl.h
-index 482d6b33..3a912228 100644
+index 482d6b3..3a91222 100644
 --- a/src/ggml-backend-impl.h
 +++ b/src/ggml-backend-impl.h
 @@ -305,6 +305,35 @@ extern "C" {
@@ -53,7 +53,7 @@ index 482d6b33..3a912228 100644
  }
  #endif
 diff --git a/src/ggml-backend-meta.cpp b/src/ggml-backend-meta.cpp
-index c442f603..47f6a20c 100644
+index 207f1b8..380905e 100644
 --- a/src/ggml-backend-meta.cpp
 +++ b/src/ggml-backend-meta.cpp
 @@ -124,6 +124,7 @@ static void ggml_backend_meta_device_get_props(ggml_backend_dev_t dev, ggml_back
@@ -65,10 +65,10 @@ index c442f603..47f6a20c 100644
      ggml_backend_meta_device_get_memory(dev, &props->memory_free, &props->memory_total);
  
 diff --git a/src/ggml-cuda/ggml-cuda.cu b/src/ggml-cuda/ggml-cuda.cu
-index c014bbe5..5ab72f78 100644
+index f215507..3a733f4 100644
 --- a/src/ggml-cuda/ggml-cuda.cu
 +++ b/src/ggml-cuda/ggml-cuda.cu
-@@ -6209,6 +6209,7 @@ struct ggml_backend_cuda_device_context {
+@@ -3428,6 +3428,7 @@ struct ggml_backend_cuda_device_context {
      std::string name;
      std::string description;
      std::string pci_bus_id;
@@ -76,7 +76,7 @@ index c014bbe5..5ab72f78 100644
      int op_offload_min_batch_size;
  };
  
-@@ -6356,6 +6357,7 @@ static void ggml_backend_cuda_device_get_props(ggml_backend_dev_t dev, ggml_back
+@@ -3570,6 +3571,7 @@ static void ggml_backend_cuda_device_get_props(ggml_backend_dev_t dev, ggml_back
      props->description = ggml_backend_cuda_device_get_description(dev);
      props->type        = ggml_backend_cuda_device_get_type(dev);
      props->device_id   = ctx->pci_bus_id.empty() ? nullptr : ctx->pci_bus_id.c_str();
@@ -84,7 +84,7 @@ index c014bbe5..5ab72f78 100644
      ggml_backend_cuda_device_get_memory(dev, &props->memory_free, &props->memory_total);
  
      const bool host_buffer = !ggml_cuda_pinned_memory_disabled();
-@@ -7130,6 +7132,17 @@ ggml_backend_reg_t ggml_backend_cuda_reg() {
+@@ -4427,6 +4429,17 @@ ggml_backend_reg_t ggml_backend_cuda_reg() {
                  for (char & c : dev_ctx->pci_bus_id) {
                      c = std::tolower(c);
                  }
@@ -103,10 +103,10 @@ index c014bbe5..5ab72f78 100644
  
                  ggml_backend_dev_t dev = new ggml_backend_device {
 diff --git a/src/ggml-vulkan/ggml-vulkan-types.h b/src/ggml-vulkan/ggml-vulkan-types.h
-index d34a7477..a1e52363 100644
+index ed75893..4c462cd 100644
 --- a/src/ggml-vulkan/ggml-vulkan-types.h
 +++ b/src/ggml-vulkan/ggml-vulkan-types.h
-@@ -1564,5 +1564,6 @@ struct ggml_backend_vk_device_context {
+@@ -1832,5 +1832,6 @@ struct ggml_backend_vk_device_context {
      std::string description;
      bool is_integrated_gpu;
      std::string pci_bus_id;
@@ -114,10 +114,10 @@ index d34a7477..a1e52363 100644
      int op_offload_min_batch_size;
  };
 diff --git a/src/ggml-vulkan/ggml-vulkan.cpp b/src/ggml-vulkan/ggml-vulkan.cpp
-index dada781d..2d0ca690 100644
+index 8c91150..148da97 100644
 --- a/src/ggml-vulkan/ggml-vulkan.cpp
 +++ b/src/ggml-vulkan/ggml-vulkan.cpp
-@@ -16631,6 +16631,27 @@ static std::string ggml_backend_vk_get_device_pci_id(int device_idx) {
+@@ -20310,6 +20310,27 @@ static std::string ggml_backend_vk_get_device_pci_id(int device_idx) {
      return std::string(pci_bus_id);
  }
  
@@ -145,7 +145,7 @@ index dada781d..2d0ca690 100644
  static const char * ggml_backend_vk_device_get_name(ggml_backend_dev_t dev) {
      ggml_backend_vk_device_context * ctx = (ggml_backend_vk_device_context *)dev->context;
      return ctx->name.c_str();
-@@ -16669,6 +16690,7 @@ static void ggml_backend_vk_device_get_props(ggml_backend_dev_t dev, struct ggml
+@@ -20348,6 +20369,7 @@ static void ggml_backend_vk_device_get_props(ggml_backend_dev_t dev, struct ggml
      props->description = ggml_backend_vk_device_get_description(dev);
      props->type        = ggml_backend_vk_device_get_type(dev);
      props->device_id   = ctx->pci_bus_id.empty() ? nullptr : ctx->pci_bus_id.c_str();
@@ -153,7 +153,7 @@ index dada781d..2d0ca690 100644
      ggml_backend_vk_device_get_memory(dev, &props->memory_free, &props->memory_total);
      props->caps = {
          /* .async                 = */ true,
-@@ -17523,6 +17545,7 @@ static ggml_backend_dev_t ggml_backend_vk_reg_get_device(ggml_backend_reg_t reg,
+@@ -21312,6 +21334,7 @@ static ggml_backend_dev_t ggml_backend_vk_reg_get_device(ggml_backend_reg_t reg,
                  ctx->description = desc;
                  ctx->is_integrated_gpu = ggml_backend_vk_get_device_type(i) == vk::PhysicalDeviceType::eIntegratedGpu;
                  ctx->pci_bus_id = ggml_backend_vk_get_device_pci_id(i);

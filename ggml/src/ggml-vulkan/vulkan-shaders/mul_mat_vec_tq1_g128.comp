@@ -38,7 +38,7 @@ void compute_outputs(const uint32_t first_row, const uint32_t num_rows) {
                         [[unroll]] for (uint t = 0; t < 5; ++t) {
                             const uint xi = tq1_0_trit(q_byte, t);
                             const FLOAT_TYPE w = d * (FLOAT_TYPE(xi) - FLOAT_TYPE(1));
-                            temp[jcol][nrow] += w * FLOAT_TYPE(data_b[b_base + b_offset + gbase + t * 16u + m]);
+                            temp[jcol][nrow] += w * FLOAT_TYPE(load_b_scalar(b_base + b_offset + gbase + t * 16u + m));
                         }
                     }
 
@@ -49,7 +49,7 @@ void compute_outputs(const uint32_t first_row, const uint32_t num_rows) {
                         [[unroll]] for (uint t = 0; t < 5; ++t) {
                             const uint xi = tq1_0_trit(q_byte, t);
                             const FLOAT_TYPE w = d * (FLOAT_TYPE(xi) - FLOAT_TYPE(1));
-                            temp[jcol][nrow] += w * FLOAT_TYPE(data_b[b_base + b_offset + gbase + 80u + t * 8u + m]);
+                            temp[jcol][nrow] += w * FLOAT_TYPE(load_b_scalar(b_base + b_offset + gbase + 80u + t * 8u + m));
                         }
                     }
 
@@ -60,7 +60,7 @@ void compute_outputs(const uint32_t first_row, const uint32_t num_rows) {
                         [[unroll]] for (uint t = 0; t < 4; ++t) {
                             const uint xi = tq1_0_trit(qh_byte, t);
                             const FLOAT_TYPE w = d * (FLOAT_TYPE(xi) - FLOAT_TYPE(1));
-                            temp[jcol][nrow] += w * FLOAT_TYPE(data_b[b_base + b_offset + gbase + 120u + t * 2u + j]);
+                            temp[jcol][nrow] += w * FLOAT_TYPE(load_b_scalar(b_base + b_offset + gbase + 120u + t * 2u + j));
                         }
                     }
                 }

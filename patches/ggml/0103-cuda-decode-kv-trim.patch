@@ -1,8 +1,8 @@
 diff --git a/src/ggml-cuda/fattn-common.cuh b/src/ggml-cuda/fattn-common.cuh
-index 0e9a6ac..1022b8f 100644
+index 16d3604..4e25669 100644
 --- a/src/ggml-cuda/fattn-common.cuh
 +++ b/src/ggml-cuda/fattn-common.cuh
-@@ -737,7 +737,7 @@ static __global__ void flash_attn_stream_k_fixup_general(
+@@ -751,7 +751,7 @@ static __global__ void flash_attn_stream_k_fixup_general(
  }
  
  template <int ncols1>
@@ -11,7 +11,7 @@ index 0e9a6ac..1022b8f 100644
  
  template <int DV>
  void launch_fattn_combine_results(const ggml_cuda_kernel_launch_params & params, const float * parts, const float2 * meta, float * dst, int parallel_blocks);
-@@ -915,9 +915,12 @@ void launch_fattn(
+@@ -929,9 +929,12 @@ void launch_fattn(
      // Optional optimization where the mask is scanned to determine whether part of the calculation can be skipped.
      // Only worth the overhead if there is at lease one FATTN_KQ_STRIDE x FATTN_KQ_STRIDE square to be skipped or
      //     multiple sequences of possibly different lengths, or kv_rows lists that end with padding.
@@ -27,7 +27,7 @@ index 0e9a6ac..1022b8f 100644
      if (scan_mask) {
          const int64_t s31 = mask->nb[1] / sizeof(half2);
          const int64_t s33 = mask->nb[3] / sizeof(half2);
-@@ -927,11 +930,12 @@ void launch_fattn(
+@@ -941,11 +944,12 @@ void launch_fattn(
  
          const int ne_KV_max = blocks_num_KV_max.x*blocks_num_KV_max.y;
          const int iter_k = n_kv_cols / FATTN_KQ_STRIDE;
@@ -42,7 +42,7 @@ index 0e9a6ac..1022b8f 100644
      }
  
 diff --git a/src/ggml-cuda/fattn.cu b/src/ggml-cuda/fattn.cu
-index 718f40b..9e09a8f 100644
+index 0ab0843..d3af76b 100644
 --- a/src/ggml-cuda/fattn.cu
 +++ b/src/ggml-cuda/fattn.cu
 @@ -12,7 +12,7 @@
@@ -91,20 +91,3 @@ index 718f40b..9e09a8f 100644
  
  DECL_FATTN_MASK(1);
  DECL_FATTN_MASK(2);
-diff --git a/src/ggml-cuda/mmvq.cu b/src/ggml-cuda/mmvq.cu
-index 3339990..3804e1e 100644
---- a/src/ggml-cuda/mmvq.cu
-+++ b/src/ggml-cuda/mmvq.cu
-@@ -1356,6 +1356,12 @@ static void mul_mat_vec_q_switch_ncols_dst(
-         // Trigger when the full thread block covers all K blocks in a single loop iteration and few threads remain idle.
-         const int  nwarps = calc_nwarps(type, c_ncols_dst, table_id);
-         bool       use    = nwarps > 1 && blocks_per_row_x < nwarps * blocks_per_iter_1warp;
-+        // transcribe.cpp: also when one block iteration covers K exactly (K=2048 Q2_K/Q4_K):
-+        // one vec_dot per thread is latency-bound; 4 rows per block measured -38 % on a
-+        // 151936-row Q2_K logits matvec (RTX 4070). Small row counts regress, so gate on rows.
-+        if (nwarps > 1 && blocks_per_row_x == nwarps * blocks_per_iter_1warp && nrows_x >= 2048) {
-+            use = true;
-+        }
- 
-         constexpr std::array<ggml_type, 2> iq_slow_turing = {
-             GGML_TYPE_IQ3_XXS,

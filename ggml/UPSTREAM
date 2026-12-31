@@ -1,7 +1,7 @@
 repo: https://github.com/ggml-org/ggml.git
-sha:  1b7fc2e968acd728a254926a97e673ce375e0942
-version: 1.3.0
-date: 2026-12-16
+sha:  f60c9ab38a8d62bbc237960727709361c9bbb0fe
+version: 1.4.0
+date: 2026-12-31
 patches:
   patches/ggml/0001-fix-threadpool-oversubscription.patch
   patches/ggml/0002-backend-reg-filter.patch
@@ -11,7 +11,7 @@ patches:
   patches/ggml/0006-dev-props-device-uuid.patch
   patches/ggml/0101-export-cuda-pool-trim-and-graph-evict.patch
   patches/ggml/0102-tq1_g128-ternary.patch
-  patches/ggml/0103-cuda-decode-kv-trim-and-mmvq-rows.patch
+  patches/ggml/0103-cuda-decode-kv-trim.patch
   patches/ggml/0104-cpu-barrier-yield-only-when-oversubscribed.patch
   patches/ggml/0105-vulkan-uma-prefer-host-cached.patch
 

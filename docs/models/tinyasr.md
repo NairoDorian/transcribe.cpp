@@ -7,12 +7,18 @@ makers' count, cased and punctuated, about 250 MB each in F32. Source:
 handy-computer/transcribe.cpp pull request 351; its record is
 [../porting/families/tinyasr.md](../porting/families/tinyasr.md).
 
-**Status in this fork (2026-12-31): built with MSVC, tests pass.** `fr-de` and
-`en-es-it-pt` in F32 give the makers' own text, letter for letter, on all 8
-clips compared (offline and streamed), with every compared tensor within
-tolerance; `en-ru-uk` passes its end-to-end test. The Zapformer packs were not
-compared here, quantized files were not compared, and no speed was measured. No
-GGUF is published: convert a pack, then quantize it.
+**Status in this fork (2026-12-31): built with MSVC, tests pass.** `fr-de`,
+`en-es-it-pt` and `ja` in F32 give the makers' own text, letter for letter, on
+every clip compared (offline and streamed; `ja` is a Zapformer pack, the others
+are Zipformer), with every compared tensor within tolerance; `en-ru-uk` passes
+its end-to-end test. `Q8_0` (70 MB) and `Q4_K_M` (52 MB) of `fr-de` and
+`en-es-it-pt` gave the same text as F32 on three clips. The other packs were not
+tried.
+
+Speed on a Core i9-13900H (6 of its cores in use), `fr-de` Q8_0, 10.2 s of
+French: 1.4 s on one thread, 0.8 s on two, 0.55 s on four, 0.4 to 0.6 s on
+eight; streamed on one thread, 7 times faster than real time. Three packs in
+`Q8_0` are attached to the fork's release `0.6.0-fork.1`.
 
 | | |
 |---|---|

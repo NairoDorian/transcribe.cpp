@@ -8,8 +8,8 @@ ones listed carry fork-side merge decisions. Overview: [README.md](README.md).
 ## 2026-12-30 — TinyASR, a lock refresh
 
 Status: built with MSVC and tested on the processor on 2026-12-31; what was
-compared is in [../models/tinyasr.md](../models/tinyasr.md). Speed is not
-measured. Upstream has nothing newer than `fcdf11ce` (0.6.0, merged 2026-12-08),
+compared and how fast it is, is in [../models/tinyasr.md](../models/tinyasr.md).
+Upstream has nothing newer than `fcdf11ce` (0.6.0, merged 2026-12-08),
 and ggml nothing newer than 1.3.0.
 
 - **TinyASR** (`src/arch/tinyasr/`), from upstream pull request 351 with its

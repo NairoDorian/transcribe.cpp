@@ -7,8 +7,12 @@ makers' count, cased and punctuated, about 250 MB each in F32. Source:
 handy-computer/transcribe.cpp pull request 351; its record is
 [../porting/families/tinyasr.md](../porting/families/tinyasr.md).
 
-**Status in this fork: merged, not yet built or measured.** No GGUF is
-published: convert a pack, then quantize it.
+**Status in this fork (2026-12-31): built with MSVC, tests pass.** `fr-de` and
+`en-es-it-pt` in F32 give the makers' own text, letter for letter, on all 8
+clips compared (offline and streamed), with every compared tensor within
+tolerance; `en-ru-uk` passes its end-to-end test. The Zapformer packs were not
+compared here, quantized files were not compared, and no speed was measured. No
+GGUF is published: convert a pack, then quantize it.
 
 | | |
 |---|---|

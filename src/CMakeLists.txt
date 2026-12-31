@@ -439,6 +439,16 @@ set(_srcs_granite
 # the other two granite families and pulls batchnorm / macaron / depthwise
 # helpers out of conformer/, so both are named here even though only
 # encoder.cpp references them.
+set(_srcs_granite5_ctc
+    arch/granite5_ctc/model.cpp
+    arch/granite5_ctc/capabilities.cpp
+    arch/granite5_ctc/weights.cpp
+    arch/granite5_ctc/encoder.cpp
+    arch/granite5_ctc/decoder.cpp
+    granite_conformer/shaw_attn.cpp
+    conformer/conformer.cpp
+)
+
 set(_srcs_tinyasr
     arch/tinyasr/model.cpp
     arch/tinyasr/stream.cpp
@@ -451,16 +461,6 @@ set(_srcs_tinyasr
     arch/tinyasr/zap_weights.cpp
     arch/tinyasr/zap_encoder.cpp
     arch/tinyasr/zap_decoder.cpp
-    conformer/conformer.cpp
-)
-
-set(_srcs_granite5_ctc
-    arch/granite5_ctc/model.cpp
-    arch/granite5_ctc/capabilities.cpp
-    arch/granite5_ctc/weights.cpp
-    arch/granite5_ctc/encoder.cpp
-    arch/granite5_ctc/decoder.cpp
-    granite_conformer/shaw_attn.cpp
     conformer/conformer.cpp
 )
 

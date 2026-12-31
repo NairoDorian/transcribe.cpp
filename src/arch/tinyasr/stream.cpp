@@ -172,6 +172,17 @@ void publish(TinyASRSession & s, int64_t committed, bool final) {
     ++s.stream_revision;
 }
 
+// A feed can span multiple chunks. An abort keeps the text of those that
+// completed, without advancing the last successful commit.
+void keep_completed(TinyASRSession & s, size_t completed, int64_t stride) {
+    auto & m     = *static_cast<TinyASRModel *>(s.model);
+    auto & state = *s.stream;
+    state.out.resize(completed);
+    const Piece whole{ completed, 0, std::min(state.received, state.chunks * stride) / 16 };
+    populate(s, m.tok, state.out, { whole }, /*streaming=*/true);
+    s.stream_tentative_text = s.full_text.substr(s.stream_raw_tentative_start_bytes);
+}
+
 transcribe_status process_zap(TinyASRSession &           s,
                               const float *              pcm,
                               int                        count,
@@ -182,7 +193,8 @@ transcribe_status process_zap(TinyASRSession &           s,
     if (s.poll_abort()) {
         return TRANSCRIBE_ERR_ABORTED;
     }
-    const auto before = state.out.size();
+    const int64_t stride = static_cast<int64_t>(2) * m.zap_cfg.chunk * hop;
+    const auto    before = state.out.size();
     if (!final) {
         if (count > 0) {
             state.pcm.insert(state.pcm.end(), pcm, pcm + count);
@@ -192,15 +204,18 @@ transcribe_status process_zap(TinyASRSession &           s,
         state.pcm.insert(state.pcm.end(), 16000, 0.0f);
     }
     while (true) {
-        bool ran = false;
+        bool       ran       = false;
+        const auto completed = state.out.size();
         if (auto st = zap_step_if_ready(s, final, ran); st != TRANSCRIBE_OK) {
+            if (st == TRANSCRIBE_ERR_ABORTED && completed > before) {
+                keep_completed(s, completed, stride);
+            }
             return st;
         }
         if (!ran) {
             break;
         }
     }
-    const int64_t stride        = static_cast<int64_t>(2) * m.zap_cfg.chunk * hop;
     const int64_t committed     = final ? state.received : std::min<int64_t>(state.received, state.chunks * stride);
     s.stream_audio_input_us     = state.received * 1000 / 16;
     s.stream_audio_committed_us = committed * 1000 / 16;
@@ -252,13 +267,7 @@ transcribe_status process(TinyASRSession &           s,
             const auto completed = state.out.size();
             if (auto st = step(s); st != TRANSCRIBE_OK) {
                 if (st == TRANSCRIBE_ERR_ABORTED && completed > before) {
-                    // A feed can span multiple chunks. Keep completed chunks
-                    // readable, without advancing the last successful commit.
-                    state.out.resize(completed);
-                    const auto  end = std::min(state.received, state.chunks * stride);
-                    const Piece whole{ state.out.size(), 0, end / 16 };
-                    populate(s, m.tok, state.out, { whole }, /*streaming=*/true);
-                    s.stream_tentative_text = s.full_text.substr(s.stream_raw_tentative_start_bytes);
+                    keep_completed(s, completed, stride);
                 }
                 return st;
             }

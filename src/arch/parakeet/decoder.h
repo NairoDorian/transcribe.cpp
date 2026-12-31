@@ -312,6 +312,10 @@ float token_confidence_f32(const float * token_logits, int n_token_classes, std:
 // start-of-sequence state at stream_begin (last_token_io = -1).
 // If dec_graph is non-null and valid, its cached PredGraph and JointGraph are
 // reused across calls without reallocating threadpools.
+// `boost` biases the argmax as in decode_rnnt_greedy. `boost_state_io` is the
+// automaton's state after the last emitted token, carried across calls like the
+// LSTM state, so a term cut by a chunk still matches; start it at
+// PhraseBoost::root.
 transcribe_status decode_rnnt_greedy_streaming(const HostDecoderWeights &      w,
                                                const float *                   enc_out,
                                                int                             T_enc_new,
@@ -323,7 +327,9 @@ transcribe_status decode_rnnt_greedy_streaming(const HostDecoderWeights &      w
                                                std::vector<TdtToken> &         out_tokens,
                                                ParakeetStreamingDecoderGraph * dec_graph      = nullptr,
                                                const std::vector<uint8_t> *    blocked_tokens = nullptr,
-                                               ParakeetDeviceDecoder *         device         = nullptr);
+                                               ParakeetDeviceDecoder *         device         = nullptr,
+                                               const transcribe::PhraseBoost * boost          = nullptr,
+                                               int *                           boost_state_io = nullptr);
 
 // Run CTC greedy decode end-to-end. Per-frame: logits = W @ enc[t] + b,
 // argmax; collapse rule "drop adjacent duplicates, then drop blanks"

@@ -304,6 +304,11 @@ struct ParakeetStreamingDecoderState {
     // into stream-wide frame indices.
     int64_t frame_offset = 0;
 
+    // Vocabulary of this stream (owned by the session, null without terms) and
+    // the automaton's state after the last emitted token.
+    const transcribe::PhraseBoost * boost       = nullptr;
+    int                             boost_state = transcribe::PhraseBoost::root;
+
     // Persistent decode graph (PredGraph + JointGraph) cached across feeds.
     ParakeetStreamingDecoderGraphPtr dec_graph;
 

@@ -14,7 +14,7 @@ latest whole-fork audit is [audit-2026-12-08.md](audit-2026-12-08.md)
 | | |
 |---|---|
 | Upstream base | 0.6.0, merged through `fcdf11ce` (2026-12-08, merge `40637745`) |
-| ggml | `v1.3.0` (`1b7fc2e9`) + upstream patches `0001`–`0006` + fork patches `0101`–`0105` ([patches/ggml](../../patches/ggml)) |
+| ggml | `v1.4.0` (`f60c9ab3`) + upstream patches `0001`–`0006` + fork patches `0101`–`0105` ([patches/ggml](../../patches/ggml)) |
 | Divergence | 174 fork commits and 38 merges on top of `upstream/main`; the public C ABI is additive only (`struct_size`-versioned fields, new entry points) |
 | Consumers | FreeSpeech (`Handy_V2`, desktop Multi-STT on CUDA, tracks `main`), FreeSpeech (Android arm64, Vulkan, pinned revision) |
 | Contract with FreeSpeech | [../freespeech-engine-integration.md](../freespeech-engine-integration.md) |
@@ -141,7 +141,7 @@ non-empty list there is
   (Ultra `dots` 125 -> 70 ms), output identical.
 - `causal_lm::StepPipeline` overlaps greedy steps. The GPU gap between tokens
   drops from about 0.8 ms to about 13 us on Windows CUDA.
-- R2T2 decode is about 1.29x faster: KV trim and MMVQ rows (patch `0103`),
+- R2T2 decode is about 1.29x faster: KV trim (patch `0103`) and MMVQ rows (ggml's own since 1.4.0),
   packed QKV and encoder flash (both opt-in).
 - The conformer flash probe and Granite's dequantize-once `proj.query` removed
   the last CPU nodes the local models had on CUDA. Check with
@@ -306,7 +306,7 @@ Ship them with any binary.
 
 Upstream owns the version in `include/transcribe.h` (`0.6.0`), and the library
 says it too, so that every binding accepts it. A release of the fork adds its
-own part behind it, `0.6.0-fork.1`, and its tag has no `v`: a tag `v[0-9]*`
+own part behind it, `0.6.0-fork.2`, and its tag has no `v`: a tag `v[0-9]*`
 starts upstream's `publish.yml`, which refuses any other version. The commit is
 in the library's own version text.
 
@@ -316,11 +316,11 @@ Vulkan SDK (and CUDA for the second), after the commit to release is on `main`:
 ```powershell
 cmake --preset wheel-windows-cpu-vulkan -B C:\bv
 cmake --build C:\bv --parallel 8
-python scripts/release/pack-windows.py C:\bv --release 0.6.0-fork.1
+python scripts/release/pack-windows.py C:\bv --release 0.6.0-fork.2
 
 cmake --preset wheel-windows-cpu-vulkan -B C:\bc -DTRANSCRIBE_CUDA=ON "-DCMAKE_CUDA_ARCHITECTURES=75-virtual;80-virtual;86-real;89-real;120a-real"
 cmake --build C:\bc --parallel 8
-python scripts/release/pack-windows.py C:\bc --release 0.6.0-fork.1
+python scripts/release/pack-windows.py C:\bc --release 0.6.0-fork.2
 ```
 
 The script refuses a build tuned to this computer, one with test hooks, and one

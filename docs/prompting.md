@@ -43,8 +43,8 @@ transcript; other letters match as given. Biasing therefore changes which word i
 written, never whether one is, so it cannot invent speech on silence. The
 reported token confidences stay the model's own, and with no terms decoding is
 bit-exact. Terms with characters the tokenizer cannot write are skipped with a
-WARN. Offline runs and batches take terms; streaming ignores them with a WARN,
-and CTC heads do not take them yet.
+WARN. Offline runs, batches and streams take terms; in a stream a term cut in
+two by a chunk still matches. CTC heads do not take them yet.
 
 TinyASR uses the same boosting, offline and in streams, with the terms written
 in the pieces of the session's language. Its bonus is Parakeet's 3.0, not

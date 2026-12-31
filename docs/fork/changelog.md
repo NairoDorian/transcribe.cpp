@@ -5,6 +5,31 @@ the commits that carry the detail; `git show <sha>` has the measurements. Most
 upstream merges are not listed (`git log --merges upstream/main..HEAD`); the
 ones listed carry fork-side merge decisions. Overview: [README.md](README.md).
 
+## 2026-12-31 — ggml 1.4.0, vocabulary in Parakeet's streams, release 0.6.0-fork.2
+
+- **`ggml` `1.3.0` → `1.4.0` (`f60c9ab3`), re-vendored with the fork's patches.**
+  `0001`–`0006`, `0101`, `0104` and `0105` carried over as they were.
+  - `0102` (`TQ1_G128`) follows upstream's new layouts: the CUDA mat-vec reads
+    its settings from `mmvq-config.cuh` (one table for every card, with
+    `TQ1_0`'s values for Ada), the Vulkan mat-vec has variants with a BF16
+    input and result, and `test-backend-ops` is several files.
+  - `0103` lost its half on mat-vec rows and is now `0103-cuda-decode-kv-trim`:
+    upstream takes four rows per block by itself when one pass covers the whole
+    row. Upstream has no lower limit on the number of rows, where the patch
+    asked for 2048.
+  - Nothing that `src/` calls in ggml changed. The Vulkan build now compiles
+    and runs a small test of its shader extensions first.
+- **Parakeet and Nemotron streams take a vocabulary** (upstream pull request 337
+  by tim-mcdonnell, fitted to the fork's batched and on-card decoders). Until
+  now a stream ignored the terms with a warning.
+- **Also from upstream's open pull requests:** 342 (Parakeet Unified streams gave
+  empty text on CUDA when a padded frame had every key masked), 327 (GigaAM
+  tensor names cut short), 328 (log format on MinGW).
+- **Dependencies:** `dr_wav` at `41afd8ee` (broken `fmt` and Wave64 chunks no
+  longer read past their end), `serde_json` 1.0.158, `thiserror` 2.0.28, CMake 4.5.2
+  for the wheels.
+- Upstream's `main` has nothing newer than `fcdf11ce` (0.6.0).
+
 ## 2026-12-30 — TinyASR, a lock refresh
 
 Status: built with MSVC and tested on the processor on 2026-12-31; what was

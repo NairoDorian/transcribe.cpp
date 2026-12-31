@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Pack a finished Windows build into the fork's release archive.
 
-    python scripts/release/pack-windows.py C:/bv --release 0.6.0-fork.1
+    python scripts/release/pack-windows.py C:/bv --release 0.6.0-fork.2
 
 The build must be the distributable shape (see "A release of this fork" in
 docs/fork/README.md):
@@ -146,7 +146,7 @@ def write_archive(files: dict[str, bytes], top: str, archive: Path) -> None:
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("build", type=Path, help="finished build folder")
-    ap.add_argument("--release", required=True, help="the fork's release, e.g. 0.6.0-fork.1")
+    ap.add_argument("--release", required=True, help="the fork's release, e.g. 0.6.0-fork.2")
     ap.add_argument("--out", type=Path, default=ROOT / "dist", help="default: dist/")
     args = ap.parse_args()
 

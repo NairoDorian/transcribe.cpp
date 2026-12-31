@@ -3108,7 +3108,7 @@ DRWAV_PRIVATE drwav_uint64 drwav__metadata_process_chunk(drwav__metadata_parser*
             if (subchunkBytesRead < subchunkDataSize) {
                 drwav_uint64 bytesToSeek = subchunkDataSize - subchunkBytesRead;
 
-                if (!pParser->onSeek(pParser->pReadSeekUserData, (int)bytesToSeek, DRWAV_SEEK_CUR)) {
+                if (!drwav__seek_forward(pParser->onSeek, bytesToSeek, pParser->pReadSeekUserData)) {
                     break;
                 }
                 bytesRead += bytesToSeek;
@@ -3485,6 +3485,10 @@ DRWAV_PRIVATE drwav_bool32 drwav_init__internal(drwav* pWav, drwav_chunk_proc on
                 int bytesReadSoFar = 0;
                 drwav_uint64 leftoverBytes;
 
+                if (header.sizeInBytes < 18) {
+                    return DRWAV_FALSE;
+                }
+
                 if (pWav->onRead(pWav->pUserData, fmt_cbSize, sizeof(fmt_cbSize)) != sizeof(fmt_cbSize)) {
                     return DRWAV_FALSE;    /* Expecting more data. */
                 }
@@ -3493,7 +3497,7 @@ DRWAV_PRIVATE drwav_bool32 drwav_init__internal(drwav* pWav, drwav_chunk_proc on
                 bytesReadSoFar = 18;
 
                 fmt.extendedSize = drwav_bytes_to_u16_ex(fmt_cbSize, pWav->container);
-                if (fmt.extendedSize > 0) {
+                if (fmt.formatTag != DR_WAVE_FORMAT_PCM && fmt.extendedSize > 0) {
                     /* Simple validation. */
                     if (fmt.formatTag == DR_WAVE_FORMAT_EXTENSIBLE) {
                         if (fmt.extendedSize != 22) {
@@ -3568,6 +3572,19 @@ DRWAV_PRIVATE drwav_bool32 drwav_init__internal(drwav* pWav, drwav_chunk_proc on
                 cursor += chunkSize;
 
                 continue;   /* There may be some more metadata to read. */
+            }
+        }
+
+        if (pWav->container == drwav_container_w64 && hasKnownFileSize) {
+            drwav_uint64 bytesAvailable;
+
+            if (cursor > (drwav_uint64)fileSize) {
+                return DRWAV_FALSE;
+            }
+
+            bytesAvailable = (drwav_uint64)fileSize - cursor;
+            if (chunkSize > bytesAvailable || header.paddingSize > bytesAvailable - chunkSize) {
+                return DRWAV_FALSE;
             }
         }
 
@@ -3832,8 +3849,8 @@ DRWAV_PRIVATE drwav_bool32 drwav_init__internal(drwav* pWav, drwav_chunk_proc on
         translatedFormatTag = drwav_bytes_to_u16_ex(fmt.subFormat + 0, pWav->container);
     }
 
-    /* Some files have unreliable fact counts. Only use the declared count for ADPCM in RIFF, RIFX and RF64. */
-    if ((pWav->container == drwav_container_riff || pWav->container == drwav_container_rifx || pWav->container == drwav_container_rf64) && !drwav__is_compressed_format_tag(translatedFormatTag)) {
+    /* Some files have unreliable fact counts. Only use the declared count for ADPCM. */
+    if (!drwav__is_compressed_format_tag(translatedFormatTag)) {
         sampleCountFromFactChunk = 0;
     }
 
@@ -8639,10 +8656,10 @@ DRWAV_API drwav_bool32 drwav_guid_equal(const drwav_uint8 a[16], const drwav_uin
 DRWAV_API drwav_bool32 drwav_fourcc_equal(const drwav_uint8* a, const char* b)
 {
     return
-        a[0] == b[0] &&
-        a[1] == b[1] &&
-        a[2] == b[2] &&
-        a[3] == b[3];
+        a[0] == (drwav_uint8)b[0] &&
+        a[1] == (drwav_uint8)b[1] &&
+        a[2] == (drwav_uint8)b[2] &&
+        a[3] == (drwav_uint8)b[3];
 }
 
 #ifdef __MRC__

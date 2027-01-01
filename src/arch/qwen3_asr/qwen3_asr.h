@@ -315,12 +315,13 @@ struct R2T2StreamState {
     // one larger than a whole chunk — drives the same cadence.
     std::vector<float> buffer;
 
-    // Every sample ever accepted, never trimmed and never padded: the model's
-    // whole input on every tick. The reference re-encodes this in full; here
-    // `enc_cache` carries the finished windows over, so a tick only encodes
-    // what it added (see EncoderPrefixCache). The buffer itself still holds the
-    // whole stream, because the mel front-end's per-utterance normalization and
-    // the LM prompt's audio-token prefix are both defined over all of it.
+    // Every sample ever accepted, never trimmed, and padded only with the final
+    // pass's silence: the model's whole input on every tick. The reference
+    // re-encodes this in full; here `enc_cache` carries the finished windows
+    // over, so a tick only encodes what it added (see EncoderPrefixCache). The
+    // buffer itself still holds the whole stream, because the mel front-end's
+    // per-utterance normalization and the LM prompt's audio-token prefix are
+    // both defined over all of it.
     std::vector<float> audio_accum;
 
     // Encoder rows whose windows are already final, and the mel they came

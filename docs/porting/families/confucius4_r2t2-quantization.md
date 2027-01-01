@@ -179,7 +179,7 @@ Every competitor recipe was replicated tensor-for-tensor onto our lossless BF16 
 5. **K-quant token embeddings for `audio.cpp` CUDA**: `Q2_K`/`Q4_K`/`Q6_K` `embed_tokens` load and run on CPU and in `transcribe.cpp` (whose newer ggml supports K-quant `GET_ROWS`), but abort `audio.cpp` on CUDA. Keep `embed_tokens` at `Q5_1`, `Q8_0` or `F16`.
 
 ### Known model trait: tentative `|` at an abrupt clip end (0.6B)
-R2T2 marks its tentative boundary with `|`. When a clip ends mid-word without trailing silence, the **0.6B** model sometimes ends the transcript on that marker (for example `…for your|` on `samples/jfk.wav` with the Q6_K file on CUDA). It is a property of the 0.6B weights, not of quantization: across all 4,733 FLEURS clips the rate is **1.94% for 0.6B F16**, 2.00% for Q8_0, 2.60% for `r2t2-0.6b-q6_k.gguf` and 0.13% for `r2t2-0.6b-iq4_xs.gguf`, versus ≤ 0.11% for every 1.7B file. Native streaming flushes the tail at finalize; for offline use, ~0.3–0.5 s of appended silence avoids it.
+R2T2 marks its tentative boundary with `|`. When a clip ends mid-word without trailing silence, the **0.6B** model sometimes ends the transcript on that marker (for example `…for your|` on `samples/jfk.wav` with the Q6_K file on CUDA). It is a property of the 0.6B weights, not of quantization: across all 4,733 FLEURS clips the rate is **1.94% for 0.6B F16**, 2.00% for Q8_0, 2.60% for `r2t2-0.6b-q6_k.gguf` and 0.13% for `r2t2-0.6b-iq4_xs.gguf`, versus ≤ 0.11% for every 1.7B file. Native streaming drops the mark and the word it stood for, so finalize decodes with 0.5 s of silence after the last sample (`k_final_silence_samples`); for offline use, ~0.3–0.5 s of appended silence avoids it.
 
 ---
 

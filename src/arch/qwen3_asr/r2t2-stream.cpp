@@ -91,6 +91,13 @@ inline constexpr int64_t k_unfixed_token_num = 5;
 // reference it came from rather than being silently dropped.
 inline constexpr bool k_rollback_punctuation = false;
 
+// Silence the final pass hears after the last sample (0.5 s at 16 kHz). Where the
+// audio stops in or right after a word, the model ends its text on its tentative
+// mark `|` and waits for more, and truncate_at_pipe then drops the last word
+// ("...do for your|" on samples/jfk.wav with the 0.6B). The silence tells it that
+// nothing more comes.
+inline constexpr size_t k_final_silence_samples = 8000;
+
 // Speculation on the hold-back: the tokens a tick refuses to commit are the
 // tokens the next tick re-derives, so they are handed to the next decode pass
 // as its draft. Measured on this checkpoint that draft is reproduced almost
@@ -673,6 +680,11 @@ transcribe_status drain_chunks(QwenAsrSession * cc, bool final_flush, transcribe
         // accounted as consumed; there is simply nothing to decode.
         if (!has_decodable_audio(cm, st.audio_accum)) {
             continue;
+        }
+        // After the check above, so that a stream without speech stays empty, and
+        // after the cursors: this is not audio the caller fed.
+        if (final_flush) {
+            st.audio_accum.insert(st.audio_accum.end(), k_final_silence_samples, 0.0f);
         }
 
         // Final flush uses the full dynamic decode budget (0) so a fast stop or

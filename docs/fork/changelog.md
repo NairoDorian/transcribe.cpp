@@ -5,6 +5,12 @@ the commits that carry the detail; `git show <sha>` has the measurements. Most
 upstream merges are not listed (`git log --merges upstream/main..HEAD`); the
 ones listed carry fork-side merge decisions. Overview: [README.md](README.md).
 
+## 2027-01-01 — the last word of R2T2 streams
+
+- An R2T2 stream that stopped right after a word could lose it: the model ends
+  such audio on its tentative mark `|`, and the text is cut there. Finalize now
+  lets it hear 0.5 s of silence after the last sample.
+
 ## 2026-12-31 — ggml 1.4.0, vocabulary in Parakeet's streams, release 0.6.0-fork.2
 
 - **`ggml` `1.3.0` → `1.4.0` (`f60c9ab3`), re-vendored with the fork's patches.**

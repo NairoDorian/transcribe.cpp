@@ -1421,6 +1421,19 @@ if(TRANSCRIBE_BUILD_REAL_MODEL_TESTS)
     set_tests_properties(transcribe_parakeet_buffered_stream_eos_smoke PROPERTIES
         SKIP_RETURN_CODE 77)
 
+    # The last word of an R2T2 stream; skips without the 0.6B model.
+    add_executable(transcribe_r2t2_stream_tail_smoke
+        r2t2_stream_tail_smoke.cpp)
+    target_link_libraries(transcribe_r2t2_stream_tail_smoke
+        PRIVATE transcribe transcribe-common-example)
+    target_compile_definitions(transcribe_r2t2_stream_tail_smoke PRIVATE
+        "TRANSCRIBE_TEST_SAMPLES_DIR=\"${CMAKE_SOURCE_DIR}/samples\"")
+    transcribe_apply_warnings(transcribe_r2t2_stream_tail_smoke)
+    add_test(NAME transcribe_r2t2_stream_tail_smoke
+        COMMAND transcribe_r2t2_stream_tail_smoke)
+    set_tests_properties(transcribe_r2t2_stream_tail_smoke PROPERTIES
+        SKIP_RETURN_CODE 77)
+
     # Unified-model offline switch (batch == serial around the full-attention
     # limit) and an off-menu buffered tuple; skips without the unified model.
     add_executable(transcribe_parakeet_unified_real_smoke

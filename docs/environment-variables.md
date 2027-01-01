@@ -141,6 +141,7 @@ its var is unset. Convention: `TRANSCRIBE_<FAMILY>_GGUF`.
 | --- | --- |
 | `TRANSCRIBE_PARAKEET_GGUF` | `parakeet_real_smoke`, `decoder_smoke` |
 | `TRANSCRIBE_PARAKEET_UNIFIED_GGUF` | `parakeet_buffered_stream_eos_smoke`, `stream_offline_interleave_smoke`, `parakeet_unified_real_smoke` |
+| `TRANSCRIBE_R2T2_06B_GGUF` | `r2t2_stream_tail_smoke` |
 | `TRANSCRIBE_SENSEVOICE_GGUF` | `sensevoice_language_gate_smoke` |
 | `TRANSCRIBE_GIGAAM_GGUF` | `gigaam_workspace_release_smoke` |
 | `TRANSCRIBE_GIGAAM_V4_GGUF` | `gigaam_v4_e2e_smoke` |
